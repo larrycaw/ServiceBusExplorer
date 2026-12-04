@@ -177,3 +177,8 @@ $RECYCLE.BIN/
 /src/Message.xml
 /src/RelayMessage.xml
 /src/Properties.xml
+
+/.graphify/
+
+# Local .NET 11 migration skill testing
+/.agents/skills/implement-dotnet11-migration/
