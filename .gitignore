@@ -177,3 +177,25 @@ $RECYCLE.BIN/
 /src/Message.xml
 /src/RelayMessage.xml
 /src/Properties.xml
+.squad/orchestration-log/
+.squad/log/
+.squad/decisions/inbox/
+.squad/sessions/
+.squad/.cache/
+.squad/backend/
+.squad-workstream
+
+# Machine-local Graphify and Squad files
+/.graphify/.graphify_*
+/.graphify/branch.json
+/.graphify/worktree.json
+/.graphify/needs_update
+/.graphify/cache/
+/.graphify/manifest.json
+/.graphify/migration-files.json
+/.graphify/20??-??-??/
+/.squad/.scratch/
+/.squad/scratch/
+/.squad/**/*.local-backup
+/.github/agents/*.local-backup
+/.github/skills/**/*.local-backup
