@@ -366,8 +366,11 @@ namespace ServiceBusExplorer.Helpers
                 return;
             }
 
-            var parentPaths = parent.Elements(XName.Get(Path, Namespace)).ToArray();
+            var parentPathName = XName.Get(Path, Namespace);
+            // Count the same names the property parser sees, then enforce the schema name.
+            var parentPaths = parent.Elements().Where(element => element.Name.LocalName == parentPathName.LocalName).ToArray();
             if (parentPaths.Length != 1 ||
+                parentPaths[0].Name != parentPathName ||
                 parentPaths[0].HasElements ||
                 string.IsNullOrWhiteSpace(parentPaths[0].Value))
             {
@@ -376,8 +379,9 @@ namespace ServiceBusExplorer.Helpers
 
             foreach (var child in children)
             {
-                var childPaths = child.Elements(childParentPathName).ToArray();
+                var childPaths = child.Elements().Where(element => element.Name.LocalName == childParentPathName.LocalName).ToArray();
                 if (childPaths.Length != 1 ||
+                    childPaths[0].Name != childParentPathName ||
                     childPaths[0].HasElements ||
                     !string.Equals(childPaths[0].Value, parentPaths[0].Value, StringComparison.Ordinal))
                 {
