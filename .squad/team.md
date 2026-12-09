@@ -67,6 +67,6 @@
 ## Project Context
 
 - **Project:** ServiceBusExplorer
-- **Stack:** C#, WinForms on .NET Framework 4.7.2, .NET Standard 2.0 libraries and Azure messaging SDKs. The proposed desktop migration targets .NET 11 on Windows.
+- **Stack:** C#, WinForms on .NET Framework 4.7.2, .NET Standard 2.0 libraries and Azure messaging SDKs. The opt-in pilot targets .NET 10 LTS (`net10.0-windows`); `net472` remains the default and rollback path. See [upstream #961](https://github.com/paolosalvatori/ServiceBusExplorer/issues/961).
 - **Description:** Windows desktop tool for administering Azure Service Bus, Event Hubs, Notification Hubs, Relay, and Event Grid.
 - **Created:** 2026-11-11

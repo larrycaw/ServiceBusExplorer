@@ -17,7 +17,7 @@ permissions:
 jobs:
   assign-work:
     # Only trigger on squad:{member} labels (not the base "squad" label)
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.label.name, 'squad:')
+    if: vars.SQUAD_WORKFLOW_REPOSITORY == github.repository && (github.event_name == 'workflow_dispatch' || startsWith(github.event.label.name, 'squad:'))
     runs-on: ubuntu-latest
     steps:
       - name: Require Copilot assignment token

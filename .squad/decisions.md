@@ -1,5 +1,9 @@
 # Squad Decisions
 
+## Current Windows pilot decision (2026-12-09)
+
+The opt-in Windows pilot targets .NET 10 LTS (`net10.0-windows`) per [upstream #961](https://github.com/paolosalvatori/ServiceBusExplorer/issues/961). This supersedes the .NET 11 target in the historical entries below. Keep `net472` as the default and rollback path until a fully working pilot is demonstrated and maintainers approve cutover. Earlier .NET 11 evidence does not validate the .NET 10 pilot.
+
 ## Active Decisions
 
 ### 2026-11-30T00-58-20: Allocate reasoning effort by role for ServiceBusExplorer

@@ -8,7 +8,7 @@ Squad assigns one accountable owner to each deliverable. The secondary member co
 |-----------|----------|----------|
 | Independent change review | Independent Reviewer | independent review, reviewer, re-review, verdict, reviewer lockout, independent assessment |
 | Architecture | Lead | architecture, roadmap, cutover decision, migration sequencing, supported feature set, architectural proposal |
-| Runtime compatibility | .NET Engineer | target framework, shared library, runtime, .NET 11, net11.0, retarget, plugin contract, plug-in contract, persisted settings, assembly binding |
+| Runtime compatibility | .NET Engineer | target framework, shared library, runtime, .NET 10, net10.0-windows, retarget, plugin contract, plug-in contract, persisted settings, assembly binding |
 | Azure messaging | Azure Engineer | Service Bus, session lock, session locks, Event Hubs, EventGridPublisherClient, Notification Hubs, Azure Relay, dead-letter, settlement, checkpoint |
 | WinForms | WinForms Engineer | designer, WinForms, RESX, DPI, accessibility, keyboard navigation, high contrast, property grid |
 | Identity security | Security | Entra, WAM, SAS scope, credential lifecycle, authorization, redaction, dependency trust, secrets |

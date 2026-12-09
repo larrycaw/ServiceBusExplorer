@@ -7,7 +7,7 @@
 
 ## Accountable Responsibilities
 
-Own the .NET 11 roadmap, dependency order and cross-component contracts. Record the supported user workflows, proposed pilot scope, rollback criteria and decisions that require maintainer approval.
+Own the .NET 10 LTS Windows pilot tracked in [upstream #961](https://github.com/paolosalvatori/ServiceBusExplorer/issues/961), including its roadmap, dependency order and cross-component contracts. Record the supported user workflows, proposed pilot scope, rollback criteria and decisions that require maintainer approval.
 
 Ask the owners to demonstrate the risky boundaries first. For the runtime port, commission a desktop prototype and a live Azure compatibility prototype against the same base commit.
 

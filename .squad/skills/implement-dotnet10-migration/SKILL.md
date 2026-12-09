@@ -1,6 +1,6 @@
 ---
-name: implement-dotnet11-migration
-description: Plan, pilot, and validate the ServiceBusExplorer WinForms migration from .NET Framework 4.7.2 (net472) to .NET 11 (net11.0-windows), including runtime dependencies, extension compatibility, and release cutover.
+name: implement-dotnet10-migration
+description: Plan, pilot, and validate the ServiceBusExplorer WinForms migration from .NET Framework 4.7.2 (net472) to .NET 10 LTS (net10.0-windows), including runtime dependencies, extension compatibility, and release cutover.
 domain: project-conventions
 confidence: medium
 source: manual
@@ -8,7 +8,7 @@ source: manual
 
 ## Scope
 
-Use when the work changes the desktop runtime target or establishes parity for that change. Use the Azure SDK migration docs for standalone SDK upgrades. Treat the .NET 11 target and any release or compatibility decisions as proposals until maintainers adopt them. For a planning request, return the proposed pilot and evidence gaps. For implementation, keep the Framework baseline runnable for comparison and rollback.
+Use when the work changes the desktop runtime target or establishes parity for that change. Use the Azure SDK migration docs for standalone SDK upgrades. The pilot targets `net10.0-windows` per [upstream #961](https://github.com/paolosalvatori/ServiceBusExplorer/issues/961). The .NET 11 prototype in [upstream #944](https://github.com/paolosalvatori/ServiceBusExplorer/issues/944) is reference material only; rerun validation on the exact .NET 10 candidate. Keep `net472` as the default and rollback path until a working pilot is demonstrated and maintainers approve cutover. Standalone SDK removal remains tracked separately in upstream #727. For a planning request, return the proposed pilot and evidence gaps. For implementation, keep the Framework baseline runnable for comparison and rollback.
 
 ## 1. Reproduce the Framework baseline
 
