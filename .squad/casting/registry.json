@@ -1,0 +1,81 @@
+{
+  "schema": "squad-agent-provenance/v1",
+  "schema_version": 1,
+  "revision": 9,
+  "generated_at": "2026-11-30T00:57:01.338Z",
+  "agents": {
+    "lead": {
+      "display_name": "Lead",
+      "persistent_name": "Lead",
+      "role": "Lead / Architect",
+      "universe": "cli-cast",
+      "status": "active",
+      "created_at": "2026-11-11T23:35:29.194Z",
+      "updated_at": "2026-11-11T23:35:29.194Z"
+    },
+    "security": {
+      "display_name": "Security",
+      "persistent_name": "Security",
+      "role": "Security Engineer",
+      "universe": "cli-cast",
+      "status": "active",
+      "created_at": "2026-11-11T23:35:29.622Z",
+      "updated_at": "2026-11-11T23:35:29.622Z"
+    },
+    "net-engineer": {
+      "display_name": ".NET Engineer",
+      "persistent_name": ".NET Engineer",
+      "role": "Backend Developer",
+      "universe": "cli-cast",
+      "status": "active",
+      "created_at": "2026-11-11T23:35:30.051Z",
+      "updated_at": "2026-11-11T23:35:30.051Z"
+    },
+    "tester": {
+      "display_name": "Tester",
+      "persistent_name": "Tester",
+      "role": "Test Engineer",
+      "universe": "cli-cast",
+      "status": "active",
+      "created_at": "2026-11-11T23:35:30.473Z",
+      "updated_at": "2026-11-11T23:35:30.473Z"
+    },
+    "azure-engineer": {
+      "display_name": "Azure Engineer",
+      "persistent_name": "Azure Engineer",
+      "role": "Azure Messaging Engineer",
+      "universe": "cli-cast",
+      "status": "active",
+      "created_at": "2026-11-30T00:57:00.421Z",
+      "updated_at": "2026-11-30T00:57:00.421Z"
+    },
+    "winforms-engineer": {
+      "display_name": "WinForms Engineer",
+      "persistent_name": "WinForms Engineer",
+      "role": "Windows Desktop Engineer",
+      "universe": "cli-cast",
+      "status": "active",
+      "created_at": "2026-11-30T00:57:00.734Z",
+      "updated_at": "2026-11-30T00:57:00.734Z"
+    },
+    "devops-engineer": {
+      "display_name": "DevOps Engineer",
+      "persistent_name": "DevOps Engineer",
+      "role": "Build and Release Engineer",
+      "universe": "cli-cast",
+      "status": "active",
+      "created_at": "2026-11-30T00:57:01.038Z",
+      "updated_at": "2026-11-30T00:57:01.038Z"
+    },
+    "independent-reviewer": {
+      "display_name": "Independent Reviewer",
+      "persistent_name": "Independent Reviewer",
+      "role": "Independent Architecture and Code Reviewer",
+      "universe": "cli-cast",
+      "status": "active",
+      "created_at": "2026-11-30T00:57:01.338Z",
+      "updated_at": "2026-11-30T00:57:01.338Z"
+    }
+  },
+  "transaction_id": "076f09d3-6a84-4fbe-ba9b-ec72ee225f92"
+}
