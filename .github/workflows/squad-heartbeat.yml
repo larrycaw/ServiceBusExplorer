@@ -22,6 +22,31 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           node .squad/templates/ralph-triage.js --squad-dir .squad --output triage-results.json
+
+      - name: Exclude issues already routed
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b #v7
+        with:
+          script: |
+            const fs = require('fs');
+            const path = 'triage-results.json';
+            const results = JSON.parse(fs.readFileSync(path, 'utf8'));
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'squad',
+              per_page: 100,
+            });
+            const routedIssues = new Set(issues
+              .filter(issue => (issue.labels || []).some(label =>
+                /^squad:.+/i.test(typeof label === 'string' ? label : label?.name || '')
+              ))
+              .map(issue => issue.number));
+            const filteredResults = results.filter(result => !routedIssues.has(result.issueNumber));
+            fs.writeFileSync(path, `${JSON.stringify(filteredResults, null, 2)}\n`, 'utf8');
+
+      - name: Add preview to summary
+        run: |
           {
             echo '### Ralph routing preview'
             echo 'No labels, comments, or assignments were changed.'
