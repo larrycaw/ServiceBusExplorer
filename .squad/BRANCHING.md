@@ -19,4 +19,5 @@ fork's `main` only and must never reach `upstream` (paolosalvatori/ServiceBusExp
   ```
 
 - Optional: `.squad/scripts/check-no-squad-in-upstream.ps1 -InstallHook` installs a local
-  pre-push hook that runs the guard when pushing to `upstream` or any non-fork remote.
+  pre-push hook that checks each outgoing commit when pushing to `upstream` or any non-fork remote.
+  It uses `pwsh` if available, otherwise Windows PowerShell, and does not replace an unrelated existing hook.
