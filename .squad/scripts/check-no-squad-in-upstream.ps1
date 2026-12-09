@@ -36,6 +36,8 @@ if ($LASTEXITCODE -ne 0) {
 
 $offenders = @($files | ForEach-Object { $_ -replace '\\', '/' } | Where-Object {
     $_ -like '.squad/*' -or
+    $_ -like '.codex/*' -or
+    ($_ -eq 'AGENTS.md' -and ((git show "HEAD:AGENTS.md" 2>$null) -join "`n") -match 'squad:begin') -or
     $_ -like '.github/agents/*' -or
     $_ -like '.github/skills/*' -or
     $_ -like '.github/workflows/squad-*.yml' -or

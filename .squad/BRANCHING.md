@@ -1,6 +1,7 @@
 # Branching: keeping Squad out of upstream
 
-Squad files (`.squad/`, `.github/agents/`, `.github/skills/`, squad workflows) live on the
+Squad files (`.squad/`, `.codex/`, `.github/agents/`, `.github/skills/`, squad workflows,
+`AGENTS.md` when it holds the squad block) live on the
 fork's `main` only and must never reach `upstream` (paolosalvatori/ServiceBusExplorer).
 
 - Cut upstream PR branches from `upstream/main`, not from fork `main`.
