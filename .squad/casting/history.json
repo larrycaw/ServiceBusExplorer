@@ -1,0 +1,96 @@
+{
+  "assignment_cast_snapshots": {
+    "cli-cast-r2-2026-11-11T23:35:29.194Z": {
+      "created_at": "2026-11-11T23:35:29.194Z",
+      "agents": [
+        "lead"
+      ],
+      "universe": "cli-cast"
+    },
+    "cli-cast-r3-2026-11-11T23:35:29.622Z": {
+      "created_at": "2026-11-11T23:35:29.622Z",
+      "agents": [
+        "security"
+      ],
+      "universe": "cli-cast"
+    },
+    "cli-cast-r4-2026-11-11T23:35:30.051Z": {
+      "created_at": "2026-11-11T23:35:30.051Z",
+      "agents": [
+        "net-engineer"
+      ],
+      "universe": "cli-cast"
+    },
+    "cli-cast-r5-2026-11-11T23:35:30.473Z": {
+      "created_at": "2026-11-11T23:35:30.473Z",
+      "agents": [
+        "tester"
+      ],
+      "universe": "cli-cast"
+    },
+    "cli-cast-r6-2026-11-30T00:57:00.421Z": {
+      "created_at": "2026-11-30T00:57:00.421Z",
+      "agents": [
+        "azure-engineer"
+      ],
+      "universe": "cli-cast"
+    },
+    "cli-cast-r7-2026-11-30T00:57:00.734Z": {
+      "created_at": "2026-11-30T00:57:00.734Z",
+      "agents": [
+        "winforms-engineer"
+      ],
+      "universe": "cli-cast"
+    },
+    "cli-cast-r8-2026-11-30T00:57:01.038Z": {
+      "created_at": "2026-11-30T00:57:01.038Z",
+      "agents": [
+        "devops-engineer"
+      ],
+      "universe": "cli-cast"
+    },
+    "cli-cast-r9-2026-11-30T00:57:01.338Z": {
+      "created_at": "2026-11-30T00:57:01.338Z",
+      "agents": [
+        "independent-reviewer"
+      ],
+      "universe": "cli-cast"
+    }
+  },
+  "universe_usage_history": [
+    {
+      "universe": "cli-cast",
+      "used_at": "2026-11-11T23:35:29.194Z"
+    },
+    {
+      "universe": "cli-cast",
+      "used_at": "2026-11-11T23:35:29.622Z"
+    },
+    {
+      "universe": "cli-cast",
+      "used_at": "2026-11-11T23:35:30.051Z"
+    },
+    {
+      "universe": "cli-cast",
+      "used_at": "2026-11-11T23:35:30.473Z"
+    },
+    {
+      "universe": "cli-cast",
+      "used_at": "2026-11-30T00:57:00.421Z"
+    },
+    {
+      "universe": "cli-cast",
+      "used_at": "2026-11-30T00:57:00.734Z"
+    },
+    {
+      "universe": "cli-cast",
+      "used_at": "2026-11-30T00:57:01.038Z"
+    },
+    {
+      "universe": "cli-cast",
+      "used_at": "2026-11-30T00:57:01.338Z"
+    }
+  ],
+  "transaction_id": "076f09d3-6a84-4fbe-ba9b-ec72ee225f92",
+  "registry_revision": 9
+}
