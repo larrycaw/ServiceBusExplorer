@@ -46,26 +46,21 @@ jobs:
             let notSuitableKeywords = [];
 
             if (hasCopilot) {
-              // Extract capability tiers from team.md
-              const goodFitMatch = content.match(/🟢\s*Good fit[^:]*:\s*(.+)/i);
-              const needsReviewMatch = content.match(/🟡\s*Needs review[^:]*:\s*(.+)/i);
-              const notSuitableMatch = content.match(/🔴\s*Not suitable[^:]*:\s*(.+)/i);
+              // Tier headings may end with Markdown emphasis and list examples on later lines.
+              // Use defaults unless the heading contains actual inline terms.
+              function tierKeywords(match, fallback) {
+                const keywords = (match?.[1] ?? '').split(',')
+                  .map(value => value.trim().replace(/^[*`_]+|[*`_]+$/g, '').trim().toLowerCase())
+                  .filter(value => /[\p{L}\p{N}]/u.test(value));
+                return keywords.length ? keywords : fallback;
+              }
 
-              if (goodFitMatch) {
-                goodFitKeywords = goodFitMatch[1].toLowerCase().split(',').map(s => s.trim());
-              } else {
-                goodFitKeywords = ['bug fix', 'test coverage', 'lint', 'format', 'dependency update', 'small feature', 'scaffolding', 'doc fix', 'documentation'];
-              }
-              if (needsReviewMatch) {
-                needsReviewKeywords = needsReviewMatch[1].toLowerCase().split(',').map(s => s.trim());
-              } else {
-                needsReviewKeywords = ['medium feature', 'refactoring', 'api endpoint', 'migration'];
-              }
-              if (notSuitableMatch) {
-                notSuitableKeywords = notSuitableMatch[1].toLowerCase().split(',').map(s => s.trim());
-              } else {
-                notSuitableKeywords = ['architecture', 'system design', 'security', 'auth', 'encryption', 'performance'];
-              }
+              goodFitKeywords = tierKeywords(content.match(/🟢[^\S\r\n]*Good fit[^:\r\n]*:[^\S\r\n]*(.*)/i),
+                ['bug fix', 'test coverage', 'lint', 'format', 'dependency update', 'small feature', 'scaffolding', 'doc fix', 'documentation']);
+              needsReviewKeywords = tierKeywords(content.match(/🟡[^\S\r\n]*Needs review[^:\r\n]*:[^\S\r\n]*(.*)/i),
+                ['medium feature', 'refactoring', 'api endpoint', 'migration']);
+              notSuitableKeywords = tierKeywords(content.match(/🔴[^\S\r\n]*Not suitable[^:\r\n]*:[^\S\r\n]*(.*)/i),
+                ['architecture', 'system design', 'security', 'auth', 'encryption', 'performance']);
             }
 
             const members = [];
@@ -276,13 +271,18 @@ jobs:
               labels: [assignLabel]
             });
 
-            // Apply default triage verdict
-            await github.rest.issues.addLabels({
+            // Preserve existing verdicts, including labels added after the event was queued.
+            const issueRef = {
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: issue.number,
-              labels: ['go:needs-research']
-            });
+            };
+            const { data: current } = await github.rest.issues.get(issueRef);
+            if (!current.labels.some(label =>
+              (typeof label === 'string' ? label : label.name).startsWith('go:')
+            )) {
+              await github.rest.issues.addLabels({ ...issueRef, labels: ['go:needs-research'] });
+            }
 
             // Labels route work; only squad-issue-assign.yml assigns Copilot.
 

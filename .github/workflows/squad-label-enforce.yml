@@ -8,6 +8,10 @@ permissions:
   issues: write
   contents: read
 
+concurrency:
+  group: squad-label-enforce-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
 jobs:
   enforce:
     runs-on: ubuntu-latest
@@ -30,7 +34,25 @@ jobs:
               return;
             }
 
-            const allLabels = issue.labels.map(l => l.name);
+            const issueRef = {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issue.number,
+            };
+            const { data: current } = await github.rest.issues.get(issueRef);
+            const allLabels = current.labels.map(label => typeof label === 'string' ? label : label.name);
+            if (!allLabels.includes(appliedLabel)) {
+              core.info('Applied label is no longer present — skipping stale event.');
+              return;
+            }
+
+            async function removeLabelIfPresent(name) {
+              try {
+                await github.rest.issues.removeLabel({ ...issueRef, name });
+              } catch (error) {
+                if (error.status !== 404) throw error;
+              }
+            }
 
             // Handle go: namespace (mutual exclusivity)
             if (appliedLabel.startsWith('go:')) {
@@ -41,12 +63,7 @@ jobs:
               if (otherGoLabels.length > 0) {
                 // Remove conflicting go: labels
                 for (const label of otherGoLabels) {
-                  await github.rest.issues.removeLabel({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    issue_number: issue.number,
-                    name: label
-                  });
+                  await removeLabelIfPresent(label);
                   core.info(`Removed conflicting label: ${label}`);
                 }
 
@@ -86,12 +103,7 @@ jobs:
                 const releaseLabels = allLabels.filter(l => l.startsWith('release:'));
                 if (releaseLabels.length > 0) {
                   for (const label of releaseLabels) {
-                    await github.rest.issues.removeLabel({
-                      owner: context.repo.owner,
-                      repo: context.repo.repo,
-                      issue_number: issue.number,
-                      name: label
-                    });
+                    await removeLabelIfPresent(label);
                     core.info(`Removed release label from go:no issue: ${label}`);
                   }
                 }
@@ -107,12 +119,7 @@ jobs:
               if (otherReleaseLabels.length > 0) {
                 // Remove conflicting release: labels
                 for (const label of otherReleaseLabels) {
-                  await github.rest.issues.removeLabel({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    issue_number: issue.number,
-                    name: label
-                  });
+                  await removeLabelIfPresent(label);
                   core.info(`Removed conflicting label: ${label}`);
                 }
 
@@ -134,12 +141,7 @@ jobs:
 
               if (otherTypeLabels.length > 0) {
                 for (const label of otherTypeLabels) {
-                  await github.rest.issues.removeLabel({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    issue_number: issue.number,
-                    name: label
-                  });
+                  await removeLabelIfPresent(label);
                   core.info(`Removed conflicting label: ${label}`);
                 }
 
@@ -160,12 +162,7 @@ jobs:
 
               if (otherPriorityLabels.length > 0) {
                 for (const label of otherPriorityLabels) {
-                  await github.rest.issues.removeLabel({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    issue_number: issue.number,
-                    name: label
-                  });
+                  await removeLabelIfPresent(label);
                   core.info(`Removed conflicting label: ${label}`);
                 }
 

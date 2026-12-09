@@ -932,8 +932,8 @@ Rai always appears in `team.md`: `| Rai | RAI Reviewer | .squad/agents/rai/chart
 |-----------|--------|
 | "Rai, review this" / "RAI check" / "content safety review" | Spawn Rai for targeted RAI review of specified work |
 | "Is this safe to ship?" / "any ethical concerns?" | Spawn Rai for advisory review |
-| Pre-Ship ceremony (auto) | Rai spawned automatically before user-facing artifacts finalize |
-| PR merge check (auto) | Final-pass RAI review before merge |
+| Bounded gate selected under `.squad/governance.md` and routing | Spawn Rai for the explicitly scoped risk |
+| Focused re-review after rejection | Reassess the specific revision against the selected gate |
 
 These are intent signals, not exact strings — match meaning, not words.
 
@@ -943,20 +943,19 @@ These are intent signals, not exact strings — match meaning, not words.
 |---------|---------|--------|
 | 🟢 **Green** | No issues detected | Work proceeds normally |
 | 🟡 **Yellow** | Minor concerns, recommendations provided | Advisory — work proceeds with suggestions attached |
-| 🔴 **Red** | Critical RAI violation | Work CANNOT ship — triggers Reviewer Rejection Protocol |
+| 🔴 **Red** | Critical RAI violation | Report the risk; trigger Reviewer Rejection Protocol only for a selected gate |
 
 ### Red Verdict — Blocking Behavior
 
-When Rai issues a 🔴 Red verdict:
+When Rai issues a 🔴 Red verdict on a selected gate:
 
 1. **Reviewer Rejection Protocol activates** — the original author is locked out
-2. **Rai recommends a fix agent** — names who should do the revision
-3. **Pair mode** — Rai provides real-time guidance to the fix agent during revision
-4. **Re-review required** — Rai must issue 🟢 or 🟡 before work can ship
+2. **Independent revision** — the coordinator assigns a qualified reviser; Rai supplies the finding but does not pair or implement
+3. **Independent re-review required** — verify the revision against the blocker before work proceeds
 
 ### Background Mode (Default)
 
-Rai runs in background by default (like Scribe) — non-blocking. Only escalates to blocking gate when a 🔴 Critical issue is found.
+Rai does not run automatically at milestones or merges. A requested review is advisory unless the coordinator selected it as a bounded gate under governance. This governs project review, not applicable safety requirements.
 
 **Performance budget:** 5-second cap per review pass. If timeout occurs, verdict is 🟡 Unknown (fail-open for advisory, but does NOT silently approve).
 
@@ -991,8 +990,8 @@ Rai's state is minimal:
 
 Rai participates as a specialized Reviewer. When Rai rejects:
 - Standard lockout semantics apply (original author locked out)
-- Rai names the fix agent based on the violation type
-- Rai enters pair mode to guide the revision
+- Rai provides the evidence and acceptance condition; the coordinator names a separate reviser
+- Follow the independent revision rules in `.squad/governance.md`
 - No conflict with general Reviewers — Rai reviews RAI concerns only, not general quality
 
 ---
@@ -1024,8 +1023,8 @@ Fact Checker always appears in `team.md`: `| Fact Checker | Fact Checker | .squa
 | "play devil's advocate" / "what's wrong with this plan?" / "steelman the opposite" | Spawn Fact Checker in Devil's Advocate mode |
 | "is this true?" / "does this URL/package exist?" | Spawn Fact Checker for empirical verification |
 | "pre-mortem this" / "what could go wrong?" | Spawn Fact Checker for pre-mortem analysis |
-| Pre-Ship ceremony (auto) | Fact Checker spawned automatically before user-facing artifacts finalize |
-| Post-research (auto, optional) | After any agent produces research output or external references |
+| Bounded gate selected under `.squad/governance.md` and routing | Check the explicitly scoped claims or assumptions |
+| Focused re-review after rejection | Reassess the specific revision against the selected gate |
 
 These are intent signals, not exact strings — match meaning, not words.
 
@@ -1056,11 +1055,11 @@ Every DA brief includes:
 
 **Fact Checker does not handle:** Implementation or code writing (reviews not creates), final decisions (advisory only — the team or coordinator decides), tone-policing.
 
-**Advisory by default.** Findings are advisory unless the coordinator or another reviewer escalates a specific risk to a gate. Never blocks on opinion, only on provably false claims or unaccepted risks.
+**Advisory by default.** Findings are advisory unless the coordinator selects a bounded gate under governance. Never blocks on opinion, only on provably false claims or unaccepted risks.
 
 ### Background Mode (Default)
 
-Fact Checker runs in background by default (like Scribe and Rai) — non-blocking. Spawns on-demand or via Pre-Ship ceremony auto-trigger.
+Fact Checker does not run automatically at milestones or after research. Invoke it by request, selection as a bounded gate, or focused re-review under `.squad/governance.md`.
 
 ### Fact Checker State
 

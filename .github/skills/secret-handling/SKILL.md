@@ -172,7 +172,7 @@ $detected = $false
 foreach ($pattern in $secretPatterns) {
     if ($stagedContent -match $pattern) {
         $detected = $true
-        Write-Host "🚨 SECRET DETECTED: $($matches[0])"
+        Write-Host "SECRET DETECTED: staged content matched a secret rule (value redacted)"
         break
     }
 }
