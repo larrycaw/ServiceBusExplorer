@@ -10,6 +10,8 @@ source: manual
 
 Use when the work changes the desktop runtime target or establishes parity for that change. Use the Azure SDK migration docs for standalone SDK upgrades. The pilot targets `net10.0-windows` per [upstream #961](https://github.com/paolosalvatori/ServiceBusExplorer/issues/961). The .NET 11 prototype in [upstream #944](https://github.com/paolosalvatori/ServiceBusExplorer/issues/944) is reference material only; rerun validation on the exact .NET 10 candidate. Keep `net472` as the default and rollback path until a working pilot is demonstrated and maintainers approve cutover. Standalone SDK removal remains tracked separately in upstream #727. For a planning request, return the proposed pilot and evidence gaps. For implementation, keep the Framework baseline runnable for comparison and rollback.
 
+For the concrete build, shared-form, queue workflow, and rollback patterns demonstrated by the fork pilot, use the [net10-windows-migration skill](../../../.github/skills/net10-windows-migration/SKILL.md).
+
 ## 1. Reproduce the Framework baseline
 
 - Record the base commit and Windows SDK/runtime versions. Read `src/ServiceBusExplorer.slnx`, `src/Directory.Packages.props`, the project files, and `.github/workflows/build-test.yml` at that commit. Recheck the graph on each base because Azure SDK migration stages differ across branches.
