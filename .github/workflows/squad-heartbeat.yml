@@ -1,21 +1,12 @@
 name: Squad Heartbeat (Ralph)
-# Canonical source: .squad-templates/workflows/squad-heartbeat.yml.
-# Run node scripts/sync-templates.mjs --sync for root, CLI and SDK mirrors;
-# update the active .github/workflows copy while preserving repo-specific steps.
 
+# Fork-only preview. Automatic issue changes need a separate reviewed rollout.
 on:
-  # React to completed work or new squad work
-  issues:
-    types: [closed, labeled]
-
-  # Manual trigger
   workflow_dispatch:
 
 permissions:
-  issues: write
   contents: read
-  pull-requests: read
-  actions: write
+  issues: read
 
 jobs:
   heartbeat:
@@ -23,91 +14,46 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 #v4
+        with:
+          persist-credentials: false
 
-      - name: Check triage script
-        id: check-script
-        run: |
-          if [ -f ".squad/templates/ralph-triage.js" ]; then
-            echo "has_script=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_script=false" >> "$GITHUB_OUTPUT"
-            echo "⚠️ ralph-triage.js not found — run 'squad upgrade' to install"
-          fi
-
-      - name: Ralph — Smart triage
-        if: steps.check-script.outputs.has_script == 'true'
+      - name: Preview Ralph routing
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          node .squad/templates/ralph-triage.js \
-            --squad-dir .squad \
-            --output triage-results.json
+          node .squad/templates/ralph-triage.js --squad-dir .squad --output triage-results.json
 
-      - name: Ralph — Apply triage decisions
-        if: steps.check-script.outputs.has_script == 'true' && hashFiles('triage-results.json') != ''
+      - name: Exclude issues already routed
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b #v7
         with:
           script: |
             const fs = require('fs');
             const path = 'triage-results.json';
-            if (!fs.existsSync(path)) {
-              core.info('No triage results — board is clear');
-              return;
-            }
-            
             const results = JSON.parse(fs.readFileSync(path, 'utf8'));
-            if (results.length === 0) {
-              core.info('📋 Board is clear — Ralph found no untriaged issues');
-              return;
-            }
-            const autoAssign = /<!--\s*copilot-auto-assign:\s*true\s*-->/i
-              .test(fs.readFileSync('.squad/team.md', 'utf8'));
-            
-            for (const decision of results) {
-              try {
-                await github.rest.issues.addLabels({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  issue_number: decision.issueNumber,
-                  labels: [decision.label]
-                });
-                
-                await github.rest.issues.createComment({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  issue_number: decision.issueNumber,
-                  body: [
-                    '### 🔄 Ralph — Auto-Triage',
-                    '',
-                    `**Assigned to:** ${decision.assignTo}`,
-                    `**Reason:** ${decision.reason}`,
-                    `**Source:** ${decision.source}`,
-                    '',
-                    '> Ralph auto-triaged this issue using routing rules.',
-                    '> To reassign, swap the `squad:*` label.'
-                  ].join('\n')
-                });
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'squad',
+              per_page: 100,
+            });
+            const routedIssues = new Set(issues
+              .filter(issue => (issue.labels || []).some(label =>
+                /^squad:.+/i.test(typeof label === 'string' ? label : label?.name || '')
+              ))
+              .map(issue => issue.number));
+            const filteredResults = results.filter(result => !routedIssues.has(result.issueNumber));
+            fs.writeFileSync(path, `${JSON.stringify(filteredResults, null, 2)}\n`, 'utf8');
 
-                if (decision.label === 'squad:copilot' && autoAssign) {
-                  await github.rest.actions.createWorkflowDispatch({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    workflow_id: 'squad-issue-assign.yml',
-                    ref: context.payload.repository.default_branch,
-                    inputs: { issue_number: String(decision.issueNumber) }
-                  });
-                  core.info(`Dispatched squad-issue-assign.yml for auto-assigned issue #${decision.issueNumber}`);
-                }
-                
-                core.info(`Triaged #${decision.issueNumber} → ${decision.assignTo} (${decision.source})`);
-              } catch (e) {
-                core.warning(`Failed to triage #${decision.issueNumber}: ${e.message}`);
-                if (decision.label === 'squad:copilot' && autoAssign) {
-                  core.setFailed(`Failed to dispatch Copilot assignment for #${decision.issueNumber}: ${e.message}`);
-                }
-              }
-            }
-            
-            core.info(`🔄 Ralph triaged ${results.length} issue(s)`);
-
-      # Copilot assignment belongs exclusively to squad-issue-assign.yml.
+      - name: Add preview to summary
+        run: |
+          {
+            echo '### Ralph routing preview'
+            echo 'No labels, comments, or assignments were changed.'
+            echo
+            if jq -e 'length > 0' triage-results.json >/dev/null; then
+              jq -r '.[] | "- Issue #\(.issueNumber): \(.label)"' triage-results.json
+            else
+              echo 'No untriaged Squad issues found.'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
