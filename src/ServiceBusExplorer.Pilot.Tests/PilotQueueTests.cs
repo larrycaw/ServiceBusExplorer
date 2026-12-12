@@ -1,0 +1,609 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Azure;
+using Azure.Messaging.ServiceBus;
+using Azure.Messaging.ServiceBus.Administration;
+using ServiceBusExplorer.Controls;
+using ServiceBusExplorer.Forms;
+using ServiceBusExplorer.Helpers;
+using Xunit;
+
+namespace ServiceBusExplorer.Pilot.Tests;
+
+public sealed class PilotQueueTests
+{
+    private const string NamespaceSas =
+        "Endpoint=sb://pilot.servicebus.windows.net/;SharedAccessKeyName=offline;SharedAccessKey=b2ZmbGluZQ==";
+
+    [Fact]
+    public async Task AcceptsANamespaceKeyWithoutOpeningANetworkConnection()
+    {
+        await using var connection = new DesktopServiceBusConnection(NamespaceSas);
+        Assert.Equal("pilot.servicebus.windows.net", connection.FullyQualifiedNamespace);
+    }
+
+    [Theory]
+    [InlineData(NamespaceSas + ";EntityPath=queue")]
+    [InlineData("Endpoint=sb://pilot.servicebus.windows.net/")]
+    [InlineData("Endpoint=sb://pilot.servicebus.windows.net/queue;SharedAccessKeyName=offline;SharedAccessKey=b2ZmbGluZQ==")]
+    public void RejectsCredentialsOutsideThePilotScope(string connectionString)
+    {
+        Assert.ThrowsAny<ArgumentException>(() => new DesktopServiceBusConnection(connectionString));
+    }
+
+    [Theory]
+    [InlineData("session", typeof(InvalidOperationException))]
+    [InlineData("unknown", typeof(RequestFailedException))]
+    [InlineData("blocked", typeof(RequestFailedException))]
+    public async Task RefusesUnsupportedOrUnverifiedQueuesBeforeOpeningDataLinks(string queue, Type expectedError)
+    {
+        var broker = new Broker();
+        await using var connection = new DesktopServiceBusConnection(broker, new QueueCatalog());
+        Assert.Equal(new[] { "primary", "secondary" }, await connection.GetQueuesAsync(default));
+        var options = new ServiceBusProcessorOptions { ReceiveMode = ServiceBusReceiveMode.ReceiveAndDelete };
+
+        await Assert.ThrowsAsync(expectedError, () => connection.PeekMessageAsync(queue, default));
+        await Assert.ThrowsAsync(expectedError, () => connection.SendAsync(queue, new ServiceBusMessage("fresh"), default));
+        await Assert.ThrowsAsync(expectedError, () => connection.CreateProcessorAsync(queue, options, default));
+        Assert.Equal(0, broker.LinksOpened);
+    }
+
+    [Fact]
+    public Task DisconnectedAndRootSelectionsCannotOpenMessageWindows() => OnDesktopThread(async () =>
+    {
+        using var main = new MainForm(null);
+        main.Show();
+        var actions = FindActions(main);
+        Assert.False(actions.Enabled);
+        await main.PeekMessageAsync();
+        Assert.Empty(main.OwnedForms);
+
+        await ConnectAsync(main, new Broker());
+        var tree = Find<TreeView>(main, "serviceBusTreeView");
+        tree.SelectedNode = tree.Nodes[0];
+        Assert.False(actions.Enabled);
+        await main.PeekMessageAsync();
+        Assert.Empty(main.OwnedForms);
+        await CloseAsync(main);
+    });
+
+    [Fact]
+    public Task PeekIsReadOnlyAndASeparateComposerSendsOnlyToItsBoundQueue() => OnDesktopThread(async () =>
+    {
+        using var main = new MainForm(null);
+        var broker = new Broker();
+        main.Show();
+        await ConnectAsync(main, broker);
+        var tree = Find<TreeView>(main, "serviceBusTreeView");
+        var queues = tree.Nodes[0].Nodes[0].Nodes;
+        Assert.Equal(2, queues.Count);
+        tree.SelectedNode = queues["primary"];
+        await main.PeekMessageAsync();
+        var viewer = Assert.IsType<MessageForm>(Assert.Single(main.OwnedForms));
+        var preview = Find<MessageBodyEditor>(viewer, "txtMessageText");
+        Assert.True(preview.ReadOnly);
+        Assert.Equal("already queued", preview.Text);
+        var properties = Find<DataGridView>(viewer, "propertiesDataGridView");
+        Assert.True(properties.ReadOnly);
+        Assert.Contains(properties.Rows.Cast<DataGridViewRow>(), row =>
+            row.Cells.Cast<DataGridViewCell>().Any(cell => Equals(cell.Value, "fixture-property")));
+        var headers = Find<PropertyGrid>(viewer, "messagePropertyGrid").SelectedObject;
+        Assert.All(TypeDescriptor.GetProperties(headers).Cast<PropertyDescriptor>(), property => Assert.True(property.IsReadOnly));
+        Assert.False(Find<Button>(viewer, "btnSubmit").Visible);
+        Assert.Throws<InvalidOperationException>(() => viewer.CreateMessageForSend());
+        await viewer.SendComposedMessageAsync();
+        Assert.Equal(1, broker.Receiver.Peeks);
+        Assert.Equal(0, broker.Receiver.Completions);
+        Assert.Null(broker.Sent);
+
+        FindActions(main).DropDownItems[0].PerformClick();
+        var composer = Assert.IsType<MessageForm>(Assert.Single(main.OwnedForms, form => form != viewer));
+        var editor = Find<MessageBodyEditor>(composer, "txtMessageText");
+        Assert.Empty(editor.Text);
+        var details = Find<PropertyGrid>(composer, "messagePropertyGrid");
+        Assert.Equal(DockStyle.Fill, details.Dock);
+        Assert.True(details.Width >= 300, "The default properties panel should fit long property names.");
+        Assert.False(editor.ReadOnly);
+        Assert.False(Find<CheckBox>(composer, "chkAutoindent").Enabled);
+        editor.Text = "fresh";
+        tree.SelectedNode = queues["secondary"];
+        await composer.SendComposedMessageAsync();
+        Assert.Equal("primary", broker.LastSenderQueue);
+        Assert.Equal("fresh", broker.Sent.Body.ToString());
+        Assert.NotEqual("received-id", broker.Sent.MessageId);
+        Assert.Empty(broker.Sent.ApplicationProperties);
+
+        var replacement = new Broker();
+        await ConnectAsync(main, replacement);
+        Assert.Equal(0, replacement.LinksOpened);
+        Assert.False(broker.Disposed);
+        composer.Close();
+        viewer.Close();
+        await CloseAsync(main);
+        Assert.True(broker.Disposed);
+    });
+
+    [Fact]
+    public Task ComposerRejectsDuplicatePropertyNamesAndCanSendAfterCorrection() => OnDesktopThread(async () =>
+    {
+        var broker = new Broker();
+        await using var connection = new DesktopServiceBusConnection(broker, new QueueCatalog());
+        var log = new List<string>();
+        using var composer = MessageForm.CreateComposer("primary", connection, (message, _) => log.Add(message));
+        var grid = Find<DataGridView>(composer, "propertiesDataGridView");
+        var binding = Assert.IsType<BindingSource>(grid.DataSource);
+        var properties = Assert.IsType<BindingList<MessagePropertyInfo>>(binding.DataSource);
+        var first = new MessagePropertyInfo("customer-id", "String", "first");
+        var duplicate = new MessagePropertyInfo("customer-id", "String", "second");
+        properties.Add(first);
+        properties.Add(duplicate);
+
+        await composer.SendComposedMessageAsync();
+
+        Assert.Null(broker.Sent);
+        Assert.Equal(0, broker.LinksOpened);
+        Assert.Contains(log, message => message.Contains(
+            "A custom property named 'customer-id' already exists. Use a unique name for each property.",
+            StringComparison.Ordinal));
+
+        duplicate.Key = "customer-region";
+        await composer.SendComposedMessageAsync();
+
+        Assert.Equal("first", broker.Sent.ApplicationProperties["customer-id"]);
+        Assert.Equal("second", broker.Sent.ApplicationProperties["customer-region"]);
+    });
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("   ")]
+    public Task ComposerRejectsUnnamedPropertyValuesAndCanSendAfterCorrection(string key) => OnDesktopThread(async () =>
+    {
+        var broker = new Broker();
+        await using var connection = new DesktopServiceBusConnection(broker, new QueueCatalog());
+        var log = new List<string>();
+        using var composer = MessageForm.CreateComposer("primary", connection, (message, _) => log.Add(message));
+        var grid = Find<DataGridView>(composer, "propertiesDataGridView");
+        var binding = Assert.IsType<BindingSource>(grid.DataSource);
+        var properties = Assert.IsType<BindingList<MessagePropertyInfo>>(binding.DataSource);
+        properties.Add(new MessagePropertyInfo());
+        var unnamed = new MessagePropertyInfo(key, "String", "west");
+        properties.Add(unnamed);
+
+        await composer.SendComposedMessageAsync();
+
+        Assert.Null(broker.Sent);
+        Assert.Equal(0, broker.LinksOpened);
+        Assert.Contains(log, message => message.Contains("Enter a name for each custom property with a value.",
+            StringComparison.Ordinal));
+
+        unnamed.Key = "region";
+        await composer.SendComposedMessageAsync();
+
+        Assert.Single(broker.Sent.ApplicationProperties);
+        Assert.Equal("west", broker.Sent.ApplicationProperties["region"]);
+    });
+
+    [Fact]
+    public Task ListenerStartsInPeekLockAndCompletesThroughTheReceivedDelivery() => OnDesktopThread(async () =>
+    {
+        using var main = new MainForm(null);
+        var broker = new Broker();
+        main.Show();
+        await ConnectAsync(main, broker);
+        var tree = Find<TreeView>(main, "serviceBusTreeView");
+        tree.SelectedNode = tree.Nodes[0].Nodes[0].Nodes["primary"];
+        FindActions(main).DropDownItems[1].PerformClick();
+        var window = Assert.Single(main.OwnedForms);
+        var listener = Assert.IsType<ListenerControl>(Assert.Single(window.Controls));
+        var mode = Find<ComboBox>(listener, "cboReceivedMode");
+        Assert.False(mode.Enabled);
+        var autoRenew = Find<Label>(listener, "lblAutoRenewTimeout");
+        Assert.Equal("Auto-renew (sec):", autoRenew.Text);
+        Assert.True(autoRenew.Right <= autoRenew.Parent.ClientSize.Width,
+            "The auto-renew label should fit in the listener options at default size.");
+        Assert.Equal("PeekLock", Assert.Single(mode.Items));
+        Find<Button>(listener, "btnStart").PerformClick();
+        Assert.NotNull(broker.Processor);
+        Assert.Equal("primary", broker.ProcessorQueue);
+        Assert.Equal(ServiceBusReceiveMode.PeekLock, broker.ProcessorOptions.ReceiveMode);
+        Assert.False(broker.ProcessorOptions.AutoCompleteMessages);
+        await broker.Processor.DeliverAsync(broker.Receiver);
+        Assert.Equal(1, broker.Receiver.Completions);
+        Assert.Equal("received-id", broker.Receiver.Completed.MessageId);
+        await CloseAsync(window);
+        await CloseAsync(main);
+    });
+
+    [Fact]
+    public Task DashboardClicksSelectTheQueueEvenWhenTheTreeIsFiltered() => OnDesktopThread(async () =>
+    {
+        using var main = new MainForm(null);
+        main.Show();
+        await ConnectAsync(main, new Broker());
+        var tree = Find<TreeView>(main, "serviceBusTreeView");
+        tree.SelectedNode = tree.Nodes[0].Nodes[0].Nodes["primary"];
+        var dashboard = Find<DashboardControl>(main, "dashboardControl");
+        dashboard.ShowQueues(new[] { ServiceBusModelFactory.QueueRuntimeProperties("secondary") }, "");
+        var grid = Assert.Single(dashboard.Controls.OfType<DataGridView>());
+        var toolbar = Assert.Single(dashboard.Controls.OfType<Panel>(), panel => panel.Controls.OfType<CheckBox>().Any());
+        Assert.Single(toolbar.Controls.OfType<CheckBox>(), check => check.Text == "Sync with treeview").Checked = false;
+        Find<TextBox>(main, "filterTreeViewTextBox").Text = "primary";
+        typeof(DataGridView).GetMethod("OnCellClick", BindingFlags.Instance | BindingFlags.NonPublic)
+            .Invoke(grid, new object[] { new DataGridViewCellEventArgs(0, 0) });
+        Assert.Equal("secondary", tree.SelectedNode.Tag);
+        FindActions(main).DropDownItems[0].PerformClick();
+        var composer = Assert.IsType<MessageForm>(Assert.Single(main.OwnedForms));
+        Assert.Contains("secondary", composer.Text);
+        composer.Close();
+        dashboard.ShowQueues(new[] { ServiceBusModelFactory.QueueRuntimeProperties("removed") }, "");
+        typeof(DataGridView).GetMethod("OnCellClick", BindingFlags.Instance | BindingFlags.NonPublic)
+            .Invoke(grid, new object[] { new DataGridViewCellEventArgs(0, 0) });
+        Assert.Null(tree.SelectedNode);
+        Assert.False(FindActions(main).Enabled);
+        await CloseAsync(main);
+    });
+
+    [Fact]
+    public Task SwitchingConnectionsDoesNotCarrySelectionOrDisposeAPendingPeek() => OnDesktopThread(async () =>
+    {
+        using var main = new MainForm(null);
+        var previous = new Broker();
+        var peekStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishPeek = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        previous.Receiver.PeekGate = () => { peekStarted.SetResult(); return finishPeek.Task; };
+        main.Show();
+        await ConnectAsync(main, previous);
+        var tree = Find<TreeView>(main, "serviceBusTreeView");
+        tree.SelectedNode = tree.Nodes[0].Nodes[0].Nodes["primary"];
+        var peek = main.PeekMessageAsync();
+        await peekStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var switching = ConnectAsync(main, new Broker());
+        Assert.False(previous.Disposed);
+        Assert.False(FindActions(main).Enabled);
+        Assert.Null(tree.SelectedNode?.Tag);
+        finishPeek.SetResult();
+        await Task.WhenAll(peek, switching).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(previous.Disposed);
+        Assert.Empty(main.OwnedForms);
+        tree.SelectedNode = tree.Nodes[0].Nodes[0].Nodes["primary"];
+        Assert.True(FindActions(main).Enabled);
+        await CloseAsync(main);
+    });
+
+    [Fact]
+    public Task SwitchingConnectionsClearsDashboardBeforeFailedStatistics() => OnDesktopThread(async () =>
+    {
+        using var main = new MainForm(null);
+        main.Show();
+        await ConnectAsync(main, new Broker());
+        var dashboard = Find<DashboardControl>(main, "dashboardControl");
+        dashboard.ShowQueues(new[] { ServiceBusModelFactory.QueueRuntimeProperties("primary") }, "");
+        var grid = Assert.Single(dashboard.Controls.OfType<DataGridView>());
+        Assert.Single(grid.Rows.Cast<DataGridViewRow>());
+        var statsStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stats = new TaskCompletionSource<AsyncPageable<QueueRuntimeProperties>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var catalog = new QueueCatalog { RuntimeProperties = () => { statsStarted.SetResult(); return stats.Task; } };
+        var switching = main.ConnectAsync(() => new DesktopServiceBusConnection(new Broker(), catalog),
+            (connection, token) => connection.GetQueuesAsync(token));
+        await statsStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Empty(grid.Rows.Cast<DataGridViewRow>());
+        stats.SetException(new InvalidOperationException("statistics failed"));
+        await switching;
+        Assert.Empty(grid.Rows.Cast<DataGridViewRow>());
+        await CloseAsync(main);
+    });
+
+    [Fact]
+    public Task FilteredListenerTracksNewMessagesAndClear() => OnDesktopThread(async () =>
+    {
+        using var main = new MainForm(null);
+        var broker = new Broker();
+        main.Show();
+        await ConnectAsync(main, broker);
+        var tree = Find<TreeView>(main, "serviceBusTreeView");
+        tree.SelectedNode = tree.Nodes[0].Nodes[0].Nodes["primary"];
+        FindActions(main).DropDownItems[1].PerformClick();
+        var window = Assert.Single(main.OwnedForms);
+        var listener = Assert.IsType<ListenerControl>(Assert.Single(window.Controls));
+        Find<Button>(listener, "btnStart").PerformClick();
+        listener.mainTabControl.SelectedIndex = 1;
+        var grid = Find<DataGridView>(listener, "messagesDataGridView");
+        await broker.Processor.DeliverAsync(broker.Receiver);
+        listener.ApplyPilotMessageFilter("received");
+        Assert.Single(grid.Rows.Cast<DataGridViewRow>());
+        var filteredView = Assert.IsType<BindingSource>(grid.DataSource).DataSource;
+        await broker.Processor.DeliverAsync(broker.Receiver, "RECEIVED-next");
+        await broker.Processor.DeliverAsync(broker.Receiver, "other");
+        Assert.Equal(2, grid.Rows.Count);
+        Assert.Same(filteredView, Assert.IsType<BindingSource>(grid.DataSource).DataSource);
+        Find<Button>(listener, "btnClear").PerformClick();
+        Assert.Empty(grid.Rows.Cast<DataGridViewRow>());
+        await broker.Processor.DeliverAsync(broker.Receiver, "received-after-clear");
+        Assert.Single(grid.Rows.Cast<DataGridViewRow>());
+        listener.ApplyPilotMessageFilter("");
+        Assert.Single(grid.Rows.Cast<DataGridViewRow>());
+        await CloseAsync(window);
+        await CloseAsync(main);
+    });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task NormalCloseWaitsForComposerValidationOrSend(bool pauseValidation) => OnDesktopThread(async () =>
+    {
+        using var main = new MainForm(null);
+        var broker = new Broker();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var catalog = new QueueCatalog();
+        if (pauseValidation) catalog.QueueGate = () => { started.SetResult(); return gate.Task; };
+        else broker.SendGate = () => { started.SetResult(); return gate.Task; };
+        main.Show();
+        await main.ConnectAsync(() => new DesktopServiceBusConnection(broker, catalog),
+            (connection, token) => connection.GetQueuesAsync(token));
+        var tree = Find<TreeView>(main, "serviceBusTreeView");
+        tree.SelectedNode = tree.Nodes[0].Nodes[0].Nodes["primary"];
+        FindActions(main).DropDownItems[0].PerformClick();
+        var composer = Assert.IsType<MessageForm>(Assert.Single(main.OwnedForms));
+        Find<MessageBodyEditor>(composer, "txtMessageText").Text = "fresh";
+        var send = composer.SendComposedMessageAsync();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        main.Close();
+        Assert.False(main.IsDisposed);
+        Assert.False(composer.IsDisposed);
+        Assert.False(broker.Disposed);
+        gate.SetResult();
+        await send.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("fresh", broker.Sent.Body.ToString());
+        await CloseAsync(main);
+        Assert.True(broker.Disposed);
+    });
+
+    [Fact]
+    public Task ConnectWhileSwitchingReportsBusyWithoutStartingAnotherSwitch() => OnDesktopThread(async () =>
+    {
+        using var main = new MainForm(null);
+        main.Show();
+        var discovery = new TaskCompletionSource<IReadOnlyList<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var switching = main.ConnectAsync(() => new DesktopServiceBusConnection(new Broker(), new QueueCatalog()),
+            (_, _) => discovery.Task);
+        string[] log;
+        bool secondConnectionStarted = false;
+        try
+        {
+            await main.ConnectAsync(() =>
+            {
+                secondConnectionStarted = true;
+                return new DesktopServiceBusConnection(new Broker(), new QueueCatalog());
+            }, (_, _) => Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>()));
+            log = Find<ListBox>(main, "lstLog").Items.Cast<string>().ToArray();
+        }
+        finally
+        {
+            discovery.TrySetResult(Array.Empty<string>());
+            await switching.WaitAsync(TimeSpan.FromSeconds(5));
+            await CloseAsync(main);
+        }
+        Assert.False(secondConnectionStarted);
+        Assert.Contains("A connection change is already in progress. Wait for it to finish before connecting again.", log);
+    });
+
+    [Fact]
+    public Task ComposerCannotStartSendingDuringOwnerShutdown() => OnDesktopThread(async () =>
+    {
+        using var main = new MainForm(null);
+        var broker = new Broker();
+        main.Show();
+        await ConnectAsync(main, broker);
+        var discovery = new TaskCompletionSource<IReadOnlyList<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var switching = main.ConnectAsync(() => new DesktopServiceBusConnection(new Broker(), new QueueCatalog()),
+            (_, _) => discovery.Task);
+        var tree = Find<TreeView>(main, "serviceBusTreeView");
+        tree.SelectedNode = tree.Nodes[0].Nodes[0].Nodes["primary"];
+        FindActions(main).DropDownItems[0].PerformClick();
+        var composer = Assert.IsType<MessageForm>(Assert.Single(main.OwnedForms));
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        main.FormClosed += (_, _) => closed.TrySetResult();
+        main.Close();
+        Assert.False(Find<Button>(composer, "btnSubmit").Enabled);
+        await composer.SendComposedMessageAsync();
+        Assert.Null(broker.Sent);
+        discovery.SetResult(Array.Empty<string>());
+        await switching.WaitAsync(TimeSpan.FromSeconds(5));
+        await closed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(broker.Disposed);
+    });
+
+    [Fact]
+    public async Task QueueClientForcesPeekLockEvenWithAnUnsupportedCallerOption()
+    {
+        var broker = new Broker();
+        await using var connection = new DesktopServiceBusConnection(broker, new QueueCatalog());
+        await using var processor = await connection.CreateProcessorAsync("primary",
+            new ServiceBusProcessorOptions { ReceiveMode = ServiceBusReceiveMode.ReceiveAndDelete }, default);
+        Assert.Equal(ServiceBusReceiveMode.PeekLock, broker.ProcessorOptions.ReceiveMode);
+    }
+
+    private static T Find<T>(Control parent, string name) where T : Control =>
+        Assert.IsType<T>(Assert.Single(parent.Controls.Find(name, true)));
+
+    private static ToolStripMenuItem FindActions(Form form) =>
+        Assert.IsType<ToolStripMenuItem>(Assert.Single(form.Controls.OfType<MenuStrip>()).Items["actionsToolStripMenuItem"]);
+
+    private static Task ConnectAsync(MainForm main, Broker broker) =>
+        main.ConnectAsync(() => new DesktopServiceBusConnection(broker, new QueueCatalog()),
+            (connection, token) => connection.GetQueuesAsync(token));
+
+    private static async Task CloseAsync(Form form)
+    {
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        form.FormClosed += (_, _) => closed.TrySetResult();
+        form.Close();
+        await closed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    private static Task OnDesktopThread(Func<Task> action)
+    {
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            using var dispatcher = new Control();
+            dispatcher.CreateControl();
+            dispatcher.BeginInvoke(new Action(async () =>
+            {
+                try { await action(); completion.SetResult(); }
+                catch (Exception error) { completion.SetException(error); }
+                finally { Application.ExitThread(); }
+            }));
+            Application.Run();
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        return completion.Task.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    private sealed class QueueCatalog : ServiceBusAdministrationClient
+    {
+        internal Func<Task> QueueGate;
+        internal Func<Task<AsyncPageable<QueueRuntimeProperties>>> RuntimeProperties;
+        public override AsyncPageable<QueueProperties> GetQueuesAsync(CancellationToken cancellationToken = default) =>
+            AsyncPageable<QueueProperties>.FromPages(new[] { Page<QueueProperties>.FromValues(
+                new[] { Queue("primary"), Queue("session"), Queue("secondary") }, null, null) });
+
+        public override AsyncPageable<QueueRuntimeProperties> GetQueuesRuntimePropertiesAsync(CancellationToken cancellationToken = default) =>
+            RuntimeProperties == null
+                ? AsyncPageable<QueueRuntimeProperties>.FromPages(Array.Empty<Page<QueueRuntimeProperties>>())
+                : new DeferredRuntimeProperties(RuntimeProperties);
+
+        public override async Task<Response<QueueProperties>> GetQueueAsync(string name, CancellationToken cancellationToken = default)
+        {
+            if (QueueGate != null) await QueueGate();
+            return name switch
+            {
+                "primary" or "secondary" or "session" => Response.FromValue(Queue(name), null),
+                "blocked" => throw new RequestFailedException(403, "Forbidden"),
+                _ => throw new RequestFailedException(404, "Unknown queue")
+            };
+        }
+
+        private sealed class DeferredRuntimeProperties(Func<Task<AsyncPageable<QueueRuntimeProperties>>> getPages)
+            : AsyncPageable<QueueRuntimeProperties>
+        {
+            public override async IAsyncEnumerable<Page<QueueRuntimeProperties>> AsPages(
+                string continuationToken = null, int? pageSizeHint = null)
+            {
+                await foreach (var page in (await getPages()).AsPages(continuationToken, pageSizeHint))
+                    yield return page;
+            }
+        }
+
+        private static QueueProperties Queue(string name) => ServiceBusModelFactory.QueueProperties(name,
+            TimeSpan.FromMinutes(1), 1024, false, name == "session", TimeSpan.FromDays(1), TimeSpan.MaxValue, false,
+            TimeSpan.FromMinutes(10), 10, true, EntityStatus.Active, null, null, userMetadata: "", enablePartitioning: false);
+    }
+
+    private sealed class Broker : ServiceBusClient
+    {
+        internal readonly RecordingReceiver Receiver = new();
+        internal ServiceBusMessage Sent;
+        internal string LastSenderQueue;
+        internal string ProcessorQueue;
+        internal ServiceBusProcessorOptions ProcessorOptions;
+        internal RecordingProcessor Processor;
+        internal int LinksOpened;
+        internal bool Disposed;
+        internal Func<Task> SendGate;
+
+        public override string FullyQualifiedNamespace => "pilot.servicebus.windows.net";
+
+        public override ServiceBusReceiver CreateReceiver(string queueName)
+        {
+            LinksOpened++;
+            return Receiver;
+        }
+
+        public override ServiceBusSender CreateSender(string queueName)
+        {
+            LinksOpened++;
+            LastSenderQueue = queueName;
+            return new RecordingSender(async message =>
+            {
+                if (SendGate != null) await SendGate();
+                Sent = message;
+            });
+        }
+
+        public override ServiceBusProcessor CreateProcessor(string queueName, ServiceBusProcessorOptions options = default)
+        {
+            LinksOpened++;
+            ProcessorQueue = queueName;
+            ProcessorOptions = options;
+            return Processor = new RecordingProcessor();
+        }
+
+        public override ValueTask DisposeAsync()
+        {
+            Disposed = true;
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class RecordingSender(Func<ServiceBusMessage, Task> record) : ServiceBusSender
+    {
+        public override Task SendMessageAsync(ServiceBusMessage message, CancellationToken cancellationToken = default)
+        {
+            return record(message);
+        }
+
+        public override ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class RecordingReceiver : ServiceBusReceiver
+    {
+        internal readonly ServiceBusReceivedMessage Message = ServiceBusModelFactory.ServiceBusReceivedMessage(
+            body: BinaryData.FromString("already queued"), messageId: "received-id", lockTokenGuid: Guid.NewGuid(),
+            properties: new Dictionary<string, object> { ["fixture-property"] = "not for the composer" });
+        internal Func<Task> PeekGate;
+        internal int Peeks;
+        internal int Completions;
+        internal ServiceBusReceivedMessage Completed;
+
+        public override async Task<ServiceBusReceivedMessage> PeekMessageAsync(long? fromSequenceNumber = null,
+            CancellationToken cancellationToken = default)
+        {
+            Peeks++;
+            if (PeekGate != null) await PeekGate();
+            return Message;
+        }
+
+        public override Task CompleteMessageAsync(ServiceBusReceivedMessage message, CancellationToken cancellationToken = default)
+        {
+            Completions++;
+            Completed = message;
+            return Task.CompletedTask;
+        }
+
+        public override ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class RecordingProcessor : ServiceBusProcessor
+    {
+        internal Task DeliverAsync(RecordingReceiver receiver) =>
+            OnProcessMessageAsync(new ProcessMessageEventArgs(receiver.Message, receiver, default));
+
+        internal Task DeliverAsync(RecordingReceiver receiver, string messageId) =>
+            OnProcessMessageAsync(new ProcessMessageEventArgs(
+                ServiceBusModelFactory.ServiceBusReceivedMessage(body: BinaryData.FromString("body"),
+                    messageId: messageId, lockTokenGuid: Guid.NewGuid()), receiver, default));
+
+        public override Task StartProcessingAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public override Task StopProcessingAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public override Task CloseAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+    }
+}

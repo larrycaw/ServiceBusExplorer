@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <AssemblyName>ServiceBusExplorer</AssemblyName>
+    <AssemblyVersion>1.0.0.1</AssemblyVersion>
+    <UseWindowsForms>true</UseWindowsForms>
+    <!-- Match the application's runtime font in the Visual Studio designer. -->
+    <ApplicationDefaultFont>Microsoft Sans Serif, 8.25pt</ApplicationDefaultFont>
+  </PropertyGroup>
+  <Import Project="ServiceBusExplorer.Shared.props" />
+  <Target Name="ValidatePilotBuild" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Error Condition="'$(OS)' != 'Windows_NT' Or '$(RuntimeIdentifier)' != 'win-x64' Or '$(PlatformTarget)' != 'x64' Or '$(SelfContained)' != 'false' Or '$(PublishSelfContained)' == 'true'"
+           Text="Build the desktop pilot on Windows as a framework-dependent win-x64 application." />
+  </Target>
+  <ItemGroup>
+    <None Remove="App.config" />
+    <InternalsVisibleTo Include="ServiceBusExplorer.Pilot.Tests" />
+  </ItemGroup>
+</Project>

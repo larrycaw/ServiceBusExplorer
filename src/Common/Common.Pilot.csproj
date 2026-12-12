@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <AssemblyName>ServiceBusExplorer.Common</AssemblyName>
+    <AssemblyVersion>1.0.0.1</AssemblyVersion>
+    <UseWindowsForms>true</UseWindowsForms>
+  </PropertyGroup>
+  <Import Project="Common.Shared.props" />
+  <ItemGroup>
+    <InternalsVisibleTo Include="ServiceBusExplorer" />
+    <InternalsVisibleTo Include="ServiceBusExplorer.Pilot.Tests" />
+  </ItemGroup>
+  <Import Project="Pilot\Compile.props" Condition="Exists('Pilot\Compile.props')" />
+</Project>
