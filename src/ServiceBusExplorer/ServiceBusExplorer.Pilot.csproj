@@ -1,5 +1,9 @@
-<Project>
-  <Import Project="ServiceBusExplorer.csproj" />
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+  </PropertyGroup>
+  <Import Project="ServiceBusExplorer.Shared.props" />
   <Target Name="ValidatePilotBuild" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
     <Error Condition="'$(OS)' != 'Windows_NT' Or '$(RuntimeIdentifier)' != 'win-x64' Or '$(PlatformTarget)' != 'x64' Or '$(SelfContained)' != 'false' Or '$(PublishSelfContained)' == 'true'"
            Text="Build the desktop pilot on Windows as a framework-dependent win-x64 application." />
