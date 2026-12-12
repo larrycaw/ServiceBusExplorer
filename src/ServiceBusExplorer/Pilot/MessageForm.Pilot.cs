@@ -86,6 +86,18 @@ namespace ServiceBusExplorer.Forms
                 LogicalToDeviceUnits(18), LogicalToDeviceUnits(17));
             txtMessageText.Dock = DockStyle.Fill;
 
+            grouperMessageProperties.Padding = new Padding(LogicalToDeviceUnits(16), LogicalToDeviceUnits(32),
+                LogicalToDeviceUnits(16), LogicalToDeviceUnits(16));
+            messagePropertyGrid.Dock = DockStyle.Fill;
+            // Older WinForms defaults leave the property-name column too narrow in the pilot.
+            var divider = messagesSplitContainer.ClientSize.Width - messagesSplitContainer.SplitterWidth
+                - LogicalToDeviceUnits(360);
+            if (divider >= messagesSplitContainer.Panel1MinSize &&
+                divider < messagesSplitContainer.SplitterDistance)
+            {
+                messagesSplitContainer.SplitterDistance = divider;
+            }
+
             grouperMessageCustomProperties.Padding = new Padding(LogicalToDeviceUnits(16), LogicalToDeviceUnits(32),
                 LogicalToDeviceUnits(14), 0);
             propertiesDataGridView.Dock = DockStyle.Fill;

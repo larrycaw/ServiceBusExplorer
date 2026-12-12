@@ -45,6 +45,7 @@ namespace ServiceBusExplorer.Controls
             cboReceivedMode.SelectedIndex = 0;
             cboReceivedMode.Enabled = false;
             checkBoxAutoComplete.Visible = false;
+            lblAutoRenewTimeout.Text = "Auto-renew (sec):";
             repairAndResubmitMessageToolStripMenuItem.Text = "View selected message";
             repairAndResubmitMessageToolStripMenuItem.ToolTipText = "Open the received message in the read-only viewer.";
             messagesContextMenuStrip.Items.Remove(resubmitMessageToolStripMenuItem);

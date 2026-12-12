@@ -106,6 +106,9 @@ public sealed class PilotQueueTests
         var composer = Assert.IsType<MessageForm>(Assert.Single(main.OwnedForms, form => form != viewer));
         var editor = Find<MessageBodyEditor>(composer, "txtMessageText");
         Assert.Empty(editor.Text);
+        var details = Find<PropertyGrid>(composer, "messagePropertyGrid");
+        Assert.Equal(DockStyle.Fill, details.Dock);
+        Assert.True(details.Width >= 300, "The default properties panel should fit long property names.");
         Assert.False(editor.ReadOnly);
         Assert.False(Find<CheckBox>(composer, "chkAutoindent").Enabled);
         editor.Text = "fresh";
@@ -200,6 +203,10 @@ public sealed class PilotQueueTests
         var listener = Assert.IsType<ListenerControl>(Assert.Single(window.Controls));
         var mode = Find<ComboBox>(listener, "cboReceivedMode");
         Assert.False(mode.Enabled);
+        var autoRenew = Find<Label>(listener, "lblAutoRenewTimeout");
+        Assert.Equal("Auto-renew (sec):", autoRenew.Text);
+        Assert.True(autoRenew.Right <= autoRenew.Parent.ClientSize.Width,
+            "The auto-renew label should fit in the listener options at default size.");
         Assert.Equal("PeekLock", Assert.Single(mode.Items));
         Find<Button>(listener, "btnStart").PerformClick();
         Assert.NotNull(broker.Processor);
