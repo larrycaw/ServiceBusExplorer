@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Linq;
 using System.Threading;
 using Azure.Messaging.ServiceBus;
@@ -12,6 +13,7 @@ namespace ServiceBusExplorer.Controls
     public partial class ListenerControl
     {
         private int refreshing;
+        private SortableBindingList<DesktopMessage> filteredMessages;
 
         private async void timer_Elapsed(object sender, System.Timers.ElapsedEventArgs e)
         {
@@ -49,10 +51,7 @@ namespace ServiceBusExplorer.Controls
             messagesContextMenuStrip.Items.Remove(resubmitSelectedMessagesInBatchModeToolStripMenuItem);
             messagesContextMenuStrip.Items.Remove(saveSelectedMessageToolStripMenuItem);
             messagesContextMenuStrip.Items.Remove(saveSelectedMessagesToolStripMenuItem);
-            messageBindingList.ListChanged += (_, __) =>
-            {
-                if (!string.IsNullOrEmpty(messagesFilterExpression)) ApplyPilotMessageFilter(messagesFilterExpression);
-            };
+            messageBindingList.ListChanged += OnPilotMessageListChanged;
         }
 
         private async Task StartPilotQueueProcessorAsync(CancellationToken cancellationToken)
@@ -71,15 +70,31 @@ namespace ServiceBusExplorer.Controls
             ApplyPilotMessageFilter(dialog.ParameterValues[0]);
         }
 
+        private bool MatchesPilotMessageFilter(DesktopMessage message) =>
+            message.MessageId?.IndexOf(messagesFilterExpression, StringComparison.OrdinalIgnoreCase) >= 0;
+
+        private void OnPilotMessageListChanged(object sender, ListChangedEventArgs e)
+        {
+            if (filteredMessages == null) return;
+            if (e.ListChangedType == ListChangedType.ItemAdded)
+            {
+                var message = messageBindingList[e.NewIndex];
+                if (MatchesPilotMessageFilter(message)) filteredMessages.Add(message);
+                return;
+            }
+
+            ApplyPilotMessageFilter(messagesFilterExpression);
+        }
+
         internal void ApplyPilotMessageFilter(string filter)
         {
             messagesFilterExpression = filter;
-            if (string.IsNullOrEmpty(messagesFilterExpression)) messagesBindingSource.DataSource = messageBindingList;
-            else messagesBindingSource.DataSource = new SortableBindingList<DesktopMessage>(messageBindingList.Where(message =>
-                message.MessageId?.IndexOf(messagesFilterExpression, StringComparison.OrdinalIgnoreCase) >= 0).ToList())
-            {
-                AllowNew = false, AllowEdit = false, AllowRemove = false
-            };
+            filteredMessages = string.IsNullOrEmpty(filter) ? null :
+                new SortableBindingList<DesktopMessage>(messageBindingList.Where(MatchesPilotMessageFilter).ToList())
+                {
+                    AllowNew = false, AllowEdit = false, AllowRemove = false
+                };
+            messagesBindingSource.DataSource = filteredMessages ?? messageBindingList;
         }
     }
 }

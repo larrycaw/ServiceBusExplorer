@@ -90,7 +90,10 @@ public sealed class PilotQueueTests
         var preview = Find<FastColoredTextBox>(viewer, "txtMessageText");
         Assert.True(preview.ReadOnly);
         Assert.Equal("already queued", preview.Text);
-        Assert.True(Find<DataGridView>(viewer, "propertiesDataGridView").ReadOnly);
+        var properties = Find<DataGridView>(viewer, "propertiesDataGridView");
+        Assert.True(properties.ReadOnly);
+        Assert.Contains(properties.Rows.Cast<DataGridViewRow>(), row =>
+            row.Cells.Cast<DataGridViewCell>().Any(cell => Equals(cell.Value, "fixture-property")));
         var headers = Find<PropertyGrid>(viewer, "messagePropertyGrid").SelectedObject;
         Assert.All(TypeDescriptor.GetProperties(headers).Cast<PropertyDescriptor>(), property => Assert.True(property.IsReadOnly));
         Assert.False(Find<Button>(viewer, "btnSubmit").Visible);
@@ -181,6 +184,33 @@ public sealed class PilotQueueTests
     });
 
     [Fact]
+    public Task SwitchingConnectionsDoesNotCarrySelectionOrDisposeAPendingPeek() => OnDesktopThread(async () =>
+    {
+        using var main = new MainForm(null);
+        var previous = new Broker();
+        var peekStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishPeek = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        previous.Receiver.PeekGate = () => { peekStarted.SetResult(); return finishPeek.Task; };
+        main.Show();
+        await ConnectAsync(main, previous);
+        var tree = Find<TreeView>(main, "serviceBusTreeView");
+        tree.SelectedNode = tree.Nodes[0].Nodes[0].Nodes["primary"];
+        var peek = main.PeekMessageAsync();
+        await peekStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var switching = ConnectAsync(main, new Broker());
+        Assert.False(previous.Disposed);
+        Assert.False(FindActions(main).Enabled);
+        Assert.Null(tree.SelectedNode?.Tag);
+        finishPeek.SetResult();
+        await Task.WhenAll(peek, switching).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(previous.Disposed);
+        Assert.Empty(main.OwnedForms);
+        tree.SelectedNode = tree.Nodes[0].Nodes[0].Nodes["primary"];
+        Assert.True(FindActions(main).Enabled);
+        await CloseAsync(main);
+    });
+
+    [Fact]
     public Task SwitchingConnectionsClearsDashboardBeforeFailedStatistics() => OnDesktopThread(async () =>
     {
         using var main = new MainForm(null);
@@ -221,9 +251,11 @@ public sealed class PilotQueueTests
         await broker.Processor.DeliverAsync(broker.Receiver);
         listener.ApplyPilotMessageFilter("received");
         Assert.Single(grid.Rows.Cast<DataGridViewRow>());
+        var filteredView = Assert.IsType<BindingSource>(grid.DataSource).DataSource;
         await broker.Processor.DeliverAsync(broker.Receiver, "RECEIVED-next");
         await broker.Processor.DeliverAsync(broker.Receiver, "other");
         Assert.Equal(2, grid.Rows.Count);
+        Assert.Same(filteredView, Assert.IsType<BindingSource>(grid.DataSource).DataSource);
         Find<Button>(listener, "btnClear").PerformClick();
         Assert.Empty(grid.Rows.Cast<DataGridViewRow>());
         await broker.Processor.DeliverAsync(broker.Receiver, "received-after-clear");
@@ -440,16 +472,19 @@ public sealed class PilotQueueTests
     private sealed class RecordingReceiver : ServiceBusReceiver
     {
         internal readonly ServiceBusReceivedMessage Message = ServiceBusModelFactory.ServiceBusReceivedMessage(
-            body: BinaryData.FromString("already queued"), messageId: "received-id", lockTokenGuid: Guid.NewGuid());
+            body: BinaryData.FromString("already queued"), messageId: "received-id", lockTokenGuid: Guid.NewGuid(),
+            properties: new Dictionary<string, object> { ["fixture-property"] = "not for the composer" });
+        internal Func<Task> PeekGate;
         internal int Peeks;
         internal int Completions;
         internal ServiceBusReceivedMessage Completed;
 
-        public override Task<ServiceBusReceivedMessage> PeekMessageAsync(long? fromSequenceNumber = null,
+        public override async Task<ServiceBusReceivedMessage> PeekMessageAsync(long? fromSequenceNumber = null,
             CancellationToken cancellationToken = default)
         {
             Peeks++;
-            return Task.FromResult(Message);
+            if (PeekGate != null) await PeekGate();
+            return Message;
         }
 
         public override Task CompleteMessageAsync(ServiceBusReceivedMessage message, CancellationToken cancellationToken = default)

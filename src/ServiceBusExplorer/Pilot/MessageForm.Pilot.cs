@@ -113,7 +113,7 @@ namespace ServiceBusExplorer.Forms
             finally
             {
                 sending = false;
-                if (!IsDisposed) btnSubmit.Enabled = true;
+                if (!IsDisposed) btnSubmit.Enabled = !ownerClosing;
             }
         }
 

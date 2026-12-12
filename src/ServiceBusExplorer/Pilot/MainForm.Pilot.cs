@@ -17,6 +17,7 @@ namespace ServiceBusExplorer.Forms
         private DesktopServiceBusConnection connection;
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
         private readonly List<string> queues = new List<string>();
+        private readonly HashSet<Task> pendingConnectionReads = new HashSet<Task>();
         private Task pendingConnectionChange = Task.CompletedTask;
         private bool closing;
         private bool readyToClose;
@@ -123,6 +124,7 @@ namespace ServiceBusExplorer.Forms
             Func<DesktopServiceBusConnection, CancellationToken, Task<IReadOnlyList<string>>> discoverQueues)
         {
             DesktopServiceBusConnection release = null;
+            Task[] readsToDrain = Array.Empty<Task>();
             try
             {
                 var candidate = release = createConnection();
@@ -130,7 +132,9 @@ namespace ServiceBusExplorer.Forms
                 // Discovery yields the UI thread. A peek, editor or listener can open on the old connection.
                 if (closing || HasOpenConnectionWindows()) return;
                 release = connection;
+                readsToDrain = pendingConnectionReads.ToArray();
                 connection = candidate;
+                serviceBusTreeView.SelectedNode = null;
                 dashboardControl.ShowQueues(Array.Empty<Azure.Messaging.ServiceBus.Administration.QueueRuntimeProperties>(), filterTreeViewTextBox.Text);
                 ShowQueueTree(names);
                 await RefreshDashboardAsync();
@@ -151,7 +155,15 @@ namespace ServiceBusExplorer.Forms
             {
                 if (!closing) WriteToLog($"Connection failed ({ex.GetType().Name}).");
             }
-            finally { if (release != null) await release.DisposeAsync(); }
+            finally
+            {
+                if (release != null)
+                {
+                    try { await Task.WhenAll(readsToDrain); }
+                    catch { /* The original read handlers report errors for the active connection. */ }
+                    await release.DisposeAsync();
+                }
+            }
         }
 
         private void ShowQueueTree(IEnumerable<string> names)
@@ -183,16 +195,23 @@ namespace ServiceBusExplorer.Forms
             finally { serviceBusTreeView.EndUpdate(); }
         }
 
+        private async Task<T> TrackConnectionReadAsync<T>(Task<T> read)
+        {
+            pendingConnectionReads.Add(read);
+            try { return await read; }
+            finally { pendingConnectionReads.Remove(read); }
+        }
+
         private async Task RefreshDashboardAsync()
         {
             var current = connection;
             if (current == null) return;
             try
             {
-                var stats = await current.GetQueueRuntimePropertiesAsync(queues.ToArray(), lifetime.Token);
+                var stats = await TrackConnectionReadAsync(current.GetQueueRuntimePropertiesAsync(queues.ToArray(), lifetime.Token));
                 if (!closing && current == connection) dashboardControl.ShowQueues(stats, filterTreeViewTextBox.Text);
             }
-            catch (Exception ex) { if (!closing) HandleException(ex); }
+            catch (Exception ex) { if (!closing && current == connection) HandleException(ex); }
         }
 
         private async Task RefreshQueuesAsync()
@@ -201,10 +220,10 @@ namespace ServiceBusExplorer.Forms
             if (current == null) return;
             try
             {
-                var names = await current.GetQueuesAsync(lifetime.Token);
+                var names = await TrackConnectionReadAsync(current.GetQueuesAsync(lifetime.Token));
                 if (!closing && current == connection) { ShowQueueTree(names); await RefreshDashboardAsync(); }
             }
-            catch (Exception ex) { if (!closing) HandleException(ex); }
+            catch (Exception ex) { if (!closing && current == connection) HandleException(ex); }
         }
 
         private async void refreshEntity_Click(object sender, EventArgs e) => await RefreshQueuesAsync();
@@ -223,12 +242,12 @@ namespace ServiceBusExplorer.Forms
             if (closing || current == null || queue == null) return;
             try
             {
-                var message = await current.PeekMessageAsync(queue, lifetime.Token);
+                var message = await TrackConnectionReadAsync(current.PeekMessageAsync(queue, lifetime.Token));
                 if (closing || current != connection) return;
                 if (message == null) WriteToLog($"Queue {queue} has no messages to peek.");
                 else MessageForm.CreatePeekViewer(queue, message, WriteToLog).Show(this);
             }
-            catch (Exception ex) { if (!closing) HandleException(ex); }
+            catch (Exception ex) { if (!closing && current == connection) HandleException(ex); }
         }
 
         private void sendMessage_Click(object sender, EventArgs e)

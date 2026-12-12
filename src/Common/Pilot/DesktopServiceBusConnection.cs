@@ -58,9 +58,11 @@ namespace ServiceBusExplorer.Helpers
             IReadOnlyCollection<string> queues, CancellationToken cancellationToken)
         {
             var results = new List<QueueRuntimeProperties>();
+            var requestedQueues = new HashSet<string>(queues, StringComparer.OrdinalIgnoreCase);
+            if (requestedQueues.Count == 0) return results;
             await foreach (var queue in administration.GetQueuesRuntimePropertiesAsync(cancellationToken).ConfigureAwait(false))
             {
-                if (queues.Contains(queue.Name, StringComparer.OrdinalIgnoreCase)) results.Add(queue);
+                if (requestedQueues.Contains(queue.Name)) results.Add(queue);
             }
             return results;
         }
