@@ -12,6 +12,14 @@ namespace ServiceBusExplorer.Forms
     {
         private string queueName;
         private bool sending;
+        private bool ownerClosing;
+        internal bool IsSending => sending;
+
+        internal void SetOwnerClosing(bool value)
+        {
+            ownerClosing = value;
+            if (serviceBusHelper != null && !IsDisposed) btnSubmit.Enabled = !value && !sending;
+        }
 
         internal static MessageForm CreateComposer(string queue, DesktopServiceBusConnection connection, WriteToLogDelegate log)
         {
@@ -41,10 +49,10 @@ namespace ServiceBusExplorer.Forms
             btnSubmit.Visible = composing;
             btnSubmit.Enabled = composing;
             chkNewMessageId.Visible = composing;
+            chkAutoindent.Enabled = false;
             if (!composing)
             {
                 txtMessageText.ReadOnly = true;
-                chkAutoindent.Enabled = false;
                 propertiesDataGridView.ReadOnly = true;
                 propertiesDataGridView.AllowUserToAddRows = false;
                 propertiesDataGridView.AllowUserToDeleteRows = false;
@@ -93,7 +101,7 @@ namespace ServiceBusExplorer.Forms
 
         internal async Task SendComposedMessageAsync()
         {
-            if (serviceBusHelper == null || sending) return;
+            if (serviceBusHelper == null || sending || ownerClosing) return;
             sending = true;
             btnSubmit.Enabled = false;
             try

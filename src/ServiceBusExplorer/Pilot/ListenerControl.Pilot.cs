@@ -49,6 +49,10 @@ namespace ServiceBusExplorer.Controls
             messagesContextMenuStrip.Items.Remove(resubmitSelectedMessagesInBatchModeToolStripMenuItem);
             messagesContextMenuStrip.Items.Remove(saveSelectedMessageToolStripMenuItem);
             messagesContextMenuStrip.Items.Remove(saveSelectedMessagesToolStripMenuItem);
+            messageBindingList.ListChanged += (_, __) =>
+            {
+                if (!string.IsNullOrEmpty(messagesFilterExpression)) ApplyPilotMessageFilter(messagesFilterExpression);
+            };
         }
 
         private async Task StartPilotQueueProcessorAsync(CancellationToken cancellationToken)
@@ -64,10 +68,18 @@ namespace ServiceBusExplorer.Controls
         {
             using var dialog = new ParameterForm("Filter messages", new[] { "Message ID contains" }, new[] { messagesFilterExpression ?? "" }, new[] { true });
             if (dialog.ShowDialog(FindForm()) != DialogResult.OK) return;
-            messagesFilterExpression = dialog.ParameterValues[0];
+            ApplyPilotMessageFilter(dialog.ParameterValues[0]);
+        }
+
+        internal void ApplyPilotMessageFilter(string filter)
+        {
+            messagesFilterExpression = filter;
             if (string.IsNullOrEmpty(messagesFilterExpression)) messagesBindingSource.DataSource = messageBindingList;
             else messagesBindingSource.DataSource = new SortableBindingList<DesktopMessage>(messageBindingList.Where(message =>
-                message.MessageId?.IndexOf(messagesFilterExpression, StringComparison.OrdinalIgnoreCase) >= 0).ToList());
+                message.MessageId?.IndexOf(messagesFilterExpression, StringComparison.OrdinalIgnoreCase) >= 0).ToList())
+            {
+                AllowNew = false, AllowEdit = false, AllowRemove = false
+            };
         }
     }
 }

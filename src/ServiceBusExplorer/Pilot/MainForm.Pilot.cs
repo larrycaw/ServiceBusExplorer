@@ -56,10 +56,15 @@ namespace ServiceBusExplorer.Forms
             };
             dashboardControl.OnRefreshRequested = RefreshQueuesAsync;
             dashboardControl.OnSyncWithTreeViewChanged = () => dashboardControl.ApplyFilter(filterTreeViewTextBox.Text);
-            dashboardControl.OnRowDoubleClicked = (name, type) =>
+            dashboardControl.OnRowSelected = dashboardControl.OnRowDoubleClicked = (name, type) =>
             {
                 var node = serviceBusTreeView.Nodes.Find(name, true).FirstOrDefault();
-                if (node != null) serviceBusTreeView.SelectedNode = node;
+                if (node == null && !string.IsNullOrEmpty(filterTreeViewTextBox.Text))
+                {
+                    filterTreeViewTextBox.Text = string.Empty;
+                    node = serviceBusTreeView.Nodes.Find(name, true).FirstOrDefault();
+                }
+                serviceBusTreeView.SelectedNode = node;
             };
             toolStripStatusLabel.Text = ".NET 10 Windows pilot";
             UpdateQueueActions();
@@ -124,6 +129,7 @@ namespace ServiceBusExplorer.Forms
                 if (closing || HasOpenConnectionWindows()) return;
                 release = connection;
                 connection = candidate;
+                dashboardControl.ShowQueues(Array.Empty<Azure.Messaging.ServiceBus.Administration.QueueRuntimeProperties>(), filterTreeViewTextBox.Text);
                 ShowQueueTree(names);
                 await RefreshDashboardAsync();
             }
@@ -273,8 +279,14 @@ namespace ServiceBusExplorer.Forms
             }
 
             e.Cancel = true;
+            if (OwnedForms.OfType<MessageForm>().Any(form => form.IsSending))
+            {
+                WriteToLog("Wait for the active message send to finish before closing.");
+                return;
+            }
             if (closing) return;
             closing = true;
+            foreach (var form in OwnedForms.OfType<MessageForm>()) form.SetOwnerClosing(true);
             UpdateQueueActions();
             lifetime.Cancel();
             try
@@ -286,7 +298,13 @@ namespace ServiceBusExplorer.Forms
                 readyToClose = true;
                 BeginInvoke(new Action(Close));
             }
-            catch (Exception ex) { closing = false; HandleException(ex); }
+            catch (Exception ex)
+            {
+                closing = false;
+                foreach (var form in OwnedForms.OfType<MessageForm>()) form.SetOwnerClosing(false);
+                UpdateQueueActions();
+                HandleException(ex);
+            }
         }
     }
 }
