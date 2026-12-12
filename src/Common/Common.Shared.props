@@ -2,10 +2,8 @@
   <PropertyGroup>
     <ProjectGuid>{DE07DBEB-D772-49BA-BCEB-A7CE29308AE3}</ProjectGuid>
     <RootNamespace>ServiceBusExplorer.Common</RootNamespace>
-    <AssemblyName>ServiceBusExplorer.Common</AssemblyName>
     <LangVersion>latest</LangVersion>
     <OutputPath Condition="'$(IsDesktopPilot)' != 'true'">bin\$(Configuration)\</OutputPath>
-    <AssemblyVersion>1.0.0.1</AssemblyVersion>
     <NoWarn>7035</NoWarn>
   </PropertyGroup>
   <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">

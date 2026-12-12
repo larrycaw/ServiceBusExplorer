@@ -1,7 +1,6 @@
 <Project>
 	<PropertyGroup>
 		<!--<Platform Condition=" '$(Platform)' == '' ">x86</Platform>-->
-		<AssemblyName>ServiceBusExplorer</AssemblyName>
 		<RootNamespace>ServiceBusExplorer</RootNamespace>
 		<ProductVersion>8.0.30703</ProductVersion>
 		<ProjectGuid Condition="'$(IsDesktopPilot)' != 'true'">{32754F39-E353-4607-94FE-B9B9ACFD58EF}</ProjectGuid>
@@ -11,7 +10,6 @@
 		<PlatformTarget>AnyCPU</PlatformTarget>
 		<ForceDesignerDPIUnaware>true</ForceDesignerDPIUnaware>
 		<Version>1.4.2</Version>
-		<AssemblyVersion>1.0.0.1</AssemblyVersion>
 		<PublishUrl>publish\</PublishUrl>
 		<Install>true</Install>
 		<InstallFrom>Disk</InstallFrom>

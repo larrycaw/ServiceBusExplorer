@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net472</TargetFramework>
+    <AssemblyName>ServiceBusExplorer</AssemblyName>
+    <AssemblyVersion>1.0.0.1</AssemblyVersion>
     <UseWindowsForms>true</UseWindowsForms>
   </PropertyGroup>
   <Import Project="ServiceBusExplorer.Shared.props" />

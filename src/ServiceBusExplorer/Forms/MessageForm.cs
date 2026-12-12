@@ -161,11 +161,12 @@ namespace ServiceBusExplorer.Forms
         private MessageForm(BrokeredMessage brokeredMessage, ServiceBusHelper serviceBusHelper,
                             WriteToLogDelegate writeToLog, string queueName)
 #endif
+            : base(deferAutoScale: true)
         {
             this.brokeredMessage = brokeredMessage;
             this.serviceBusHelper = serviceBusHelper;
             this.writeToLog = writeToLog;
-            InitializeComponent();
+            InitializeMessageForm();
 
             cboBodyType.SelectedIndex = (int)(MainForm.SingletonMainForm?.MessageBodyType ?? BodyType.Stream);
             messagePropertyGrid.SelectedObject = brokeredMessage;
@@ -269,11 +270,12 @@ namespace ServiceBusExplorer.Forms
         }
 
         public MessageForm(IEnumerable<BrokeredMessage> brokeredMessages, ServiceBusHelper serviceBusHelper, WriteToLogDelegate writeToLog)
+            : base(deferAutoScale: true)
         {
             this.brokeredMessages = brokeredMessages;
             this.serviceBusHelper = serviceBusHelper;
             this.writeToLog = writeToLog;
-            InitializeComponent();
+            InitializeMessageForm();
 
             // Make it just a small dialog with the controls on one row
             messagesSplitContainer.Visible = false;
@@ -322,6 +324,15 @@ namespace ServiceBusExplorer.Forms
         }
 #endif
         #endregion
+
+        private void InitializeMessageForm()
+        {
+            // Apply this runtime's baseline after the designer has created the child controls.
+            SuspendLayout();
+            InitializeComponent();
+            ConfigureAutoScale();
+            ResumeLayout(performLayout: true);
+        }
 
         #region Event Handlers
         private void btnClose_Click(object sender, EventArgs e)
