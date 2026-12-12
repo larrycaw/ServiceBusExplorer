@@ -108,7 +108,14 @@ namespace ServiceBusExplorer.Forms
         internal Task ConnectAsync(Func<DesktopServiceBusConnection> createConnection,
             Func<DesktopServiceBusConnection, CancellationToken, Task<IReadOnlyList<string>>> discoverQueues)
         {
-            if (closing || !pendingConnectionChange.IsCompleted || HasOpenConnectionWindows())
+            if (closing)
+                return Task.CompletedTask;
+            if (!pendingConnectionChange.IsCompleted)
+            {
+                WriteToLog("A connection change is already in progress. Wait for it to finish before connecting again.");
+                return Task.CompletedTask;
+            }
+            if (HasOpenConnectionWindows())
                 return Task.CompletedTask;
             return pendingConnectionChange = SwitchConnectionAsync(createConnection, discoverQueues);
         }

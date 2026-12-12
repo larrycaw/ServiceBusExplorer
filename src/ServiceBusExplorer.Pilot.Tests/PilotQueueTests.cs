@@ -366,6 +366,35 @@ public sealed class PilotQueueTests
     });
 
     [Fact]
+    public Task ConnectWhileSwitchingReportsBusyWithoutStartingAnotherSwitch() => OnDesktopThread(async () =>
+    {
+        using var main = new MainForm(null);
+        main.Show();
+        var discovery = new TaskCompletionSource<IReadOnlyList<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var switching = main.ConnectAsync(() => new DesktopServiceBusConnection(new Broker(), new QueueCatalog()),
+            (_, _) => discovery.Task);
+        string[] log;
+        bool secondConnectionStarted = false;
+        try
+        {
+            await main.ConnectAsync(() =>
+            {
+                secondConnectionStarted = true;
+                return new DesktopServiceBusConnection(new Broker(), new QueueCatalog());
+            }, (_, _) => Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>()));
+            log = Find<ListBox>(main, "lstLog").Items.Cast<string>().ToArray();
+        }
+        finally
+        {
+            discovery.TrySetResult(Array.Empty<string>());
+            await switching.WaitAsync(TimeSpan.FromSeconds(5));
+            await CloseAsync(main);
+        }
+        Assert.False(secondConnectionStarted);
+        Assert.Contains("A connection change is already in progress. Wait for it to finish before connecting again.", log);
+    });
+
+    [Fact]
     public Task ComposerCannotStartSendingDuringOwnerShutdown() => OnDesktopThread(async () =>
     {
         using var main = new MainForm(null);
