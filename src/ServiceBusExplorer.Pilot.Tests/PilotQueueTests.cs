@@ -128,6 +128,36 @@ public sealed class PilotQueueTests
     });
 
     [Fact]
+    public Task ComposerRejectsDuplicatePropertyNamesAndCanSendAfterCorrection() => OnDesktopThread(async () =>
+    {
+        var broker = new Broker();
+        await using var connection = new DesktopServiceBusConnection(broker, new QueueCatalog());
+        var log = new List<string>();
+        using var composer = MessageForm.CreateComposer("primary", connection, (message, _) => log.Add(message));
+        var grid = Find<DataGridView>(composer, "propertiesDataGridView");
+        var binding = Assert.IsType<BindingSource>(grid.DataSource);
+        var properties = Assert.IsType<BindingList<MessagePropertyInfo>>(binding.DataSource);
+        var first = new MessagePropertyInfo("customer-id", "String", "first");
+        var duplicate = new MessagePropertyInfo("customer-id", "String", "second");
+        properties.Add(first);
+        properties.Add(duplicate);
+
+        await composer.SendComposedMessageAsync();
+
+        Assert.Null(broker.Sent);
+        Assert.Equal(0, broker.LinksOpened);
+        Assert.Contains(log, message => message.Contains(
+            "A custom property named 'customer-id' already exists. Use a unique name for each property.",
+            StringComparison.Ordinal));
+
+        duplicate.Key = "customer-region";
+        await composer.SendComposedMessageAsync();
+
+        Assert.Equal("first", broker.Sent.ApplicationProperties["customer-id"]);
+        Assert.Equal("second", broker.Sent.ApplicationProperties["customer-region"]);
+    });
+
+    [Fact]
     public Task ListenerStartsInPeekLockAndCompletesThroughTheReceivedDelivery() => OnDesktopThread(async () =>
     {
         using var main = new MainForm(null);

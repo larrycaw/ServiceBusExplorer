@@ -20,6 +20,8 @@ Start `src/ServiceBusExplorer/bin/Pilot/Release/net10.0-windows/win-x64/ServiceB
 3. Choose **Compose message** to open an empty editor bound to that queue. Enter the body and select **Send**.
 4. Choose **Open queue listener** and select **Start**. The listener receives in PeekLock mode and explicitly completes each successfully processed delivery. Use a disposable test queue for this check since completed deliveries are removed.
 
+The pilot checks the queue's session setting before each operation, but Azure Service Bus opens messaging links by queue name. The check and the operation are not atomic. If you plan to delete and recreate a queue under the same name, stop the listener and disconnect the pilot first. After the replacement is ready, reconnect and select the queue again.
+
 Enter credentials in the connection dialog for each process. Theme selections under **View → Theme** also last for the process. Use the Framework executable for saved connections and the full explorer.
 
 ## Verify against Framework
