@@ -157,6 +157,36 @@ public sealed class PilotQueueTests
         Assert.Equal("second", broker.Sent.ApplicationProperties["customer-region"]);
     });
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("   ")]
+    public Task ComposerRejectsUnnamedPropertyValuesAndCanSendAfterCorrection(string key) => OnDesktopThread(async () =>
+    {
+        var broker = new Broker();
+        await using var connection = new DesktopServiceBusConnection(broker, new QueueCatalog());
+        var log = new List<string>();
+        using var composer = MessageForm.CreateComposer("primary", connection, (message, _) => log.Add(message));
+        var grid = Find<DataGridView>(composer, "propertiesDataGridView");
+        var binding = Assert.IsType<BindingSource>(grid.DataSource);
+        var properties = Assert.IsType<BindingList<MessagePropertyInfo>>(binding.DataSource);
+        properties.Add(new MessagePropertyInfo());
+        var unnamed = new MessagePropertyInfo(key, "String", "west");
+        properties.Add(unnamed);
+
+        await composer.SendComposedMessageAsync();
+
+        Assert.Null(broker.Sent);
+        Assert.Equal(0, broker.LinksOpened);
+        Assert.Contains(log, message => message.Contains("Enter a name for each custom property with a value.",
+            StringComparison.Ordinal));
+
+        unnamed.Key = "region";
+        await composer.SendComposedMessageAsync();
+
+        Assert.Single(broker.Sent.ApplicationProperties);
+        Assert.Equal("west", broker.Sent.ApplicationProperties["region"]);
+    });
+
     [Fact]
     public Task ListenerStartsInPeekLockAndCompletesThroughTheReceivedDelivery() => OnDesktopThread(async () =>
     {

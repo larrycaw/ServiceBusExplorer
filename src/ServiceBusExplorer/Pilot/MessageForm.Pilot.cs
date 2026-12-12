@@ -125,7 +125,12 @@ namespace ServiceBusExplorer.Forms
             outgoing.Properties.Clear();
             foreach (MessagePropertyInfo property in bindingSource.List)
             {
-                if (string.IsNullOrWhiteSpace(property.Key)) continue;
+                if (string.IsNullOrWhiteSpace(property.Key))
+                {
+                    if (property.Value != null)
+                        throw new FormatException("Enter a name for each custom property with a value.");
+                    continue;
+                }
                 if (outgoing.Properties.ContainsKey(property.Key))
                     throw new FormatException($"A custom property named '{property.Key}' already exists. Use a unique name for each property.");
                 if (!Types.Contains(property.Type)) throw new FormatException($"Unknown property type for {property.Key}.");
