@@ -65,6 +65,8 @@ namespace ServiceBusExplorer.Forms
                     node = serviceBusTreeView.Nodes.Find(name, true).FirstOrDefault();
                 }
                 serviceBusTreeView.SelectedNode = node;
+                // Clearing SelectedNode does not raise AfterSelect.
+                UpdateQueueActions();
             };
             toolStripStatusLabel.Text = ".NET 10 Windows pilot";
             UpdateQueueActions();
