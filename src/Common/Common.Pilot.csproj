@@ -1,0 +1,8 @@
+<Project>
+  <Import Project="Common.csproj" />
+  <ItemGroup>
+    <InternalsVisibleTo Include="ServiceBusExplorer" />
+    <InternalsVisibleTo Include="ServiceBusExplorer.Pilot.Tests" />
+  </ItemGroup>
+  <Import Project="Pilot\Compile.props" Condition="Exists('Pilot\Compile.props')" />
+</Project>

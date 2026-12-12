@@ -1,0 +1,11 @@
+<Project>
+  <Import Project="ServiceBusExplorer.csproj" />
+  <Target Name="ValidatePilotBuild" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Error Condition="'$(OS)' != 'Windows_NT' Or '$(RuntimeIdentifier)' != 'win-x64' Or '$(PlatformTarget)' != 'x64' Or '$(SelfContained)' != 'false' Or '$(PublishSelfContained)' == 'true'"
+           Text="Build the desktop pilot on Windows as a framework-dependent win-x64 application." />
+  </Target>
+  <ItemGroup>
+    <None Remove="App.config" />
+    <InternalsVisibleTo Include="ServiceBusExplorer.Pilot.Tests" />
+  </ItemGroup>
+</Project>

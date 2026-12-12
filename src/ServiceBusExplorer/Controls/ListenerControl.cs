@@ -1,5 +1,7 @@
-﻿using QueueDescription = ServiceBusExplorer.Helpers.QueueInfo;
+﻿#if NETFRAMEWORK
+using QueueDescription = ServiceBusExplorer.Helpers.QueueInfo;
 using SubscriptionDescription = ServiceBusExplorer.Helpers.SubscriptionInfo;
+#endif
 #region Copyright
 //=======================================================================================
 // Microsoft Azure Customer Advisory Team 
@@ -32,7 +34,9 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+#if NETFRAMEWORK
 using System.ServiceModel.Channels;
+#endif
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -40,7 +44,13 @@ using System.Windows.Forms;
 using Azure.Messaging.ServiceBus;
 using ServiceBusExplorer.Forms;
 using ServiceBusExplorer.Helpers;
+#if NETFRAMEWORK
 using Microsoft.ServiceBus.Messaging;
+#else
+using BrokeredMessage = ServiceBusExplorer.Helpers.DesktopMessage;
+using ServiceBusHelper = ServiceBusExplorer.Helpers.DesktopServiceBusConnection;
+using ReceiveMode = Azure.Messaging.ServiceBus.ServiceBusReceiveMode;
+#endif
 using FastColoredTextBoxNS;
 using ServiceBusExplorer.UIHelpers;
 using ServiceBusExplorer.Utilities.Helpers;
@@ -137,12 +147,18 @@ namespace ServiceBusExplorer.Controls
         private bool sorting;
         private string messagesFilterExpression;
         private readonly SortableBindingList<BrokeredMessage> messageBindingList = new SortableBindingList<BrokeredMessage> { AllowNew = false, AllowEdit = false, AllowRemove = false };
+#if NETFRAMEWORK
         private ServiceBusEntityInfo entityDescription;
+#else
+        private readonly string queueName;
+#endif
         private ServiceBusClient serviceBusClient;
         private ServiceBusProcessor processor;
         private ServiceBusSessionProcessor sessionProcessor;
         private readonly ConcurrentDictionary<string, int> sessionMessageCounts = new ConcurrentDictionary<string, int>();
+#if NETFRAMEWORK
         private readonly MessageEncoder encoder;
+#endif
         private System.Timers.Timer timer;
         private long receiverMessageNumber;
         private long receiverMessageSizeTotal;
@@ -160,7 +176,9 @@ namespace ServiceBusExplorer.Controls
         private CancellationTokenSource cancellationTokenSource;
         private DateTime dateTime = DateTime.MinValue;
         private Control parentForm;
+#if NETFRAMEWORK
         private ContainerForm containerForm;
+#endif
         private bool autoComplete;
         private bool runAutoComplete;
         private ReceiveMode runReceiveMode = ReceiveMode.PeekLock;
@@ -183,7 +201,9 @@ namespace ServiceBusExplorer.Controls
         private bool tracking;
         private bool graph;
         private ReceiveMode receiveMode;
+#if NETFRAMEWORK
         private IBrokeredMessageInspector receiverBrokeredMessageInspector;
+#endif
         #endregion
 
         #region Public Constructors
@@ -191,31 +211,50 @@ namespace ServiceBusExplorer.Controls
         {
         }
 
-        public ListenerControl(WriteToLogDelegate writeToLog,
+#if NETFRAMEWORK
+        public
+#else
+        internal
+#endif
+        ListenerControl(WriteToLogDelegate writeToLog,
                                Func<Task> stopLog,
                                Action startLog,
                                ServiceBusHelper serviceBusHelper, 
+#if NETFRAMEWORK
                                ServiceBusEntityInfo entityDescription)
+#else
+                               string queueName)
+#endif
         {
             this.writeToLog = writeToLog;
             this.stopLog = stopLog;
             this.startLog = startLog;
             this.serviceBusHelper = serviceBusHelper;
+#if NETFRAMEWORK
             this.entityDescription = entityDescription;
             var element = new BinaryMessageEncodingBindingElement();
             var encoderFactory = element.CreateMessageEncoderFactory();
             encoder = encoderFactory.Encoder;
+#else
+            this.queueName = queueName;
+#endif
             InitializeComponent();
             InitializeControls();
             ListenerShutdownCoordinator.Shared.Register(ShutdownAsync);
+#if NETFRAMEWORK
             if (entityDescription is SubscriptionDescription)
             {
                 grouperEntityInformation.GroupTitle = "Subscription Information";
             }
+#else
+            ConfigurePilotListener();
+            if (queueName != null) propertyListView.Items.Add(new ListViewItem(new[] { "Queue", queueName }));
+#endif
         }
         #endregion
 
         #region Private Methods
+#if NETFRAMEWORK
         private bool RequiresSession()
         {
             var description = entityDescription as QueueDescription;
@@ -230,6 +269,9 @@ namespace ServiceBusExplorer.Controls
             }
             return false;
         }
+#else
+        private static bool RequiresSession() => false;
+#endif
 
         private void InitializeControls()
         {
@@ -351,6 +393,7 @@ namespace ServiceBusExplorer.Controls
             cboReceiverInspector.Items.Add(SelectBrokeredMessageInspector);
             cboReceiverInspector.SelectedIndex = 0;
 
+#if NETFRAMEWORK
             if (serviceBusHelper == null || serviceBusHelper.BrokeredMessageInspectors == null)
             {
                 return;
@@ -360,6 +403,7 @@ namespace ServiceBusExplorer.Controls
             {
                 cboReceiverInspector.Items.Add(key);
             }
+#endif
         }
 
         private void HandleException(Exception ex)
@@ -625,7 +669,11 @@ namespace ServiceBusExplorer.Controls
             brokeredMessage = bindingList[e.RowIndex];
             messagePropertyGrid.SelectedObject = brokeredMessage;
 
+#if NETFRAMEWORK
             LanguageDetector.SetFormattedMessage(serviceBusHelper, brokeredMessage, txtMessageText);
+#else
+            txtMessageText.Text = brokeredMessage.BodyText;
+#endif
 
             messageCustomPropertyGrid.SelectedObject = new DictionaryPropertyGridAdapter<string, object>(brokeredMessage.Properties);
         }
@@ -674,10 +722,12 @@ namespace ServiceBusExplorer.Controls
             {
                 return;
             }
-            using (var messageForm = new MessageForm(bindingList[e.RowIndex], serviceBusHelper, writeToLog))
-            {
-                messageForm.ShowDialog();
-            }
+#if NETFRAMEWORK
+            using var messageForm = new MessageForm(bindingList[e.RowIndex], serviceBusHelper, writeToLog);
+#else
+            using var messageForm = MessageForm.CreateViewer(queueName, bindingList[e.RowIndex], writeToLog);
+#endif
+            messageForm.ShowDialog();
         }
 
         private void messagesDataGridView_CellFormatting(object sender, DataGridViewCellFormattingEventArgs e)
@@ -712,11 +762,15 @@ namespace ServiceBusExplorer.Controls
             }
             messagesDataGridView.Rows[e.RowIndex].Selected = true;
             var multipleSelectedRows = messagesDataGridView.SelectedRows.Count > 1;
+#if NETFRAMEWORK
             repairAndResubmitMessageToolStripMenuItem.Visible = !multipleSelectedRows;
             resubmitMessageToolStripMenuItem.Visible = !multipleSelectedRows;
             saveSelectedMessageToolStripMenuItem.Visible = !multipleSelectedRows;
             resubmitSelectedMessagesInBatchModeToolStripMenuItem.Visible = multipleSelectedRows;
             saveSelectedMessagesToolStripMenuItem.Visible = multipleSelectedRows;
+#else
+            repairAndResubmitMessageToolStripMenuItem.Visible = !multipleSelectedRows;
+#endif
             messagesContextMenuStrip.Show(Cursor.Position);
         }
 
@@ -727,14 +781,23 @@ namespace ServiceBusExplorer.Controls
 
         private async void resubmitMessageToolStripMenuItem_Click(object sender, EventArgs e)
         {
+#if NETFRAMEWORK
             await ResubmitSelectedMessages();
+#else
+            await Task.CompletedTask;
+#endif
         }
 
         private async void resubmitSelectedMessagesInBatchModeToolStripMenuItem_Click(object sender, EventArgs e)
         {
+#if NETFRAMEWORK
             await ResubmitSelectedMessages();
+#else
+            await Task.CompletedTask;
+#endif
         }
 
+#if NETFRAMEWORK
         private async Task ResubmitSelectedMessages()
         {
             try
@@ -839,6 +902,7 @@ namespace ServiceBusExplorer.Controls
                 messagesDataGridView.ResumeDrawing();
             }
         }
+#endif
         private void pictureBox_MouseEnter(object sender, EventArgs e)
         {
             var pictureBox = sender as PictureBox;
@@ -873,14 +937,19 @@ namespace ServiceBusExplorer.Controls
         private async void btnStart_Click(object sender, EventArgs e)
         {
             if (shuttingDown || stopListenerTask != null && !stopListenerTask.IsCompleted) return;
+#if !NETFRAMEWORK
+            if (serviceBusHelper == null || queueName == null) return;
+#endif
             btnStart.Enabled = false;
             try
             {
                 if (string.Compare(btnStart.Text, Start, StringComparison.OrdinalIgnoreCase) == 0)
                 {
+#if NETFRAMEWORK
                     receiverBrokeredMessageInspector = cboReceiverInspector.SelectedIndex > 0
                                                ? Activator.CreateInstance(serviceBusHelper.BrokeredMessageInspectors[cboReceiverInspector.Text]) as IBrokeredMessageInspector
                                                : null;
+#endif
 
                     cancellationTokenSource?.Dispose();
                     cancellationTokenSource = new CancellationTokenSource();
@@ -899,15 +968,24 @@ namespace ServiceBusExplorer.Controls
                         startLog();
                     }
                     timer.Elapsed += timer_Elapsed;
+#if NETFRAMEWORK
                     autoComplete = checkBoxAutoComplete.Checked;
+#else
+                    autoComplete = false;
+#endif
                     logging = checkBoxLogging.Checked;
                     verbose = checkBoxVerbose.Checked;
                     tracking = checkBoxTrackMessages.Checked;
                     try
                     {
+#if NETFRAMEWORK
                         receiveMode = cboReceivedMode.SelectedIndex == 1 ? ReceiveMode.PeekLock : ReceiveMode.ReceiveAndDelete;
+#else
+                        receiveMode = ReceiveMode.PeekLock;
+#endif
                         CaptureSettlementPolicy();
 
+#if NETFRAMEWORK
                         serviceBusClient = serviceBusHelper.CreateServiceBusClient();
                         var serviceBusReceiveMode = receiveMode == ReceiveMode.PeekLock
                             ? ServiceBusReceiveMode.PeekLock
@@ -962,6 +1040,11 @@ namespace ServiceBusExplorer.Controls
                                 await startProcessorTask;
                             }
                         }
+#else
+                        startProcessorTask = StartPilotQueueProcessorAsync(cancellationTokenSource.Token);
+                        await startProcessorTask;
+                        if (stopping || shuttingDown) return;
+#endif
                         graphTask = Task.Run(new Action(RefreshGraph));
                         GetElapsedTime();
                     }
@@ -1019,10 +1102,12 @@ namespace ServiceBusExplorer.Controls
             try
             {
                 messageBindingList.Clear();
+#if NETFRAMEWORK
                 if (containerForm != null)
                 {
                     containerForm.Clear();
                 }
+#endif
                 txtMessageText.Text = null;
                 messageCustomPropertyGrid.SelectedObject = null;
                 messagePropertyGrid.SelectedObject = null;
@@ -1176,6 +1261,7 @@ namespace ServiceBusExplorer.Controls
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+#if NETFRAMEWORK
             var adaptedMessage = ServiceBusReceivedMessageAdapter.ToBrokeredMessage(receivedMessage);
             BrokeredMessage message = adaptedMessage;
             try
@@ -1185,6 +1271,10 @@ namespace ServiceBusExplorer.Controls
                     message = ServiceBusReceivedMessageAdapter.Inspect(message, receiverBrokeredMessageInspector.AfterReceiveMessage);
                 }
                 if (message == null) throw new InvalidOperationException("The message inspector returned no message.");
+#else
+            var message = new DesktopMessage(receivedMessage);
+            {
+#endif
                 cancellationToken.ThrowIfCancellationRequested();
                 if (logging)
                 {
@@ -1195,7 +1285,11 @@ namespace ServiceBusExplorer.Controls
                         message.Size));
                     if (verbose)
                     {
+#if NETFRAMEWORK
                         serviceBusHelper.GetMessageAndProperties(builder, message, encoder);
+#else
+                        builder.AppendLine().Append(message.BodyText);
+#endif
                     }
                     writeToLog(builder.ToString());
                 }
@@ -1214,6 +1308,7 @@ namespace ServiceBusExplorer.Controls
                     sessionMessageCounts.AddOrUpdate(message.SessionId, 1, (_, count) => count + 1);
                 }
             }
+#if NETFRAMEWORK
             finally
             {
                 if (!ReferenceEquals(message, adaptedMessage))
@@ -1222,6 +1317,7 @@ namespace ServiceBusExplorer.Controls
                 }
                 message?.Dispose();
             }
+#endif
         }
 
         internal Task OnProcessorErrorAsync(ProcessErrorEventArgs args)
@@ -1249,7 +1345,11 @@ namespace ServiceBusExplorer.Controls
 
         private Task TrackMessageAsync(BrokeredMessage message)
         {
+#if NETFRAMEWORK
             var clone = ServiceBusReceivedMessageAdapter.CloneForResubmission(message);
+#else
+            var clone = message;
+#endif
             var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             Action add = () =>
             {
@@ -1259,13 +1359,26 @@ namespace ServiceBusExplorer.Controls
                     messageBindingList.Add(clone);
                     completion.SetResult(true);
                 }
-                catch (Exception ex) { clone.Dispose(); completion.SetException(ex); }
+                catch (Exception ex)
+                {
+#if NETFRAMEWORK
+                    clone.Dispose();
+#endif
+                    completion.SetException(ex);
+                }
             };
             try { if (InvokeRequired) BeginInvoke(add); else add(); }
-            catch (Exception ex) { clone.Dispose(); completion.SetException(ex); }
+            catch (Exception ex)
+            {
+#if NETFRAMEWORK
+                clone.Dispose();
+#endif
+                completion.SetException(ex);
+            }
             return completion.Task;
         }
 
+#if NETFRAMEWORK
         void timer_Elapsed(object sender, System.Timers.ElapsedEventArgs e) => RefreshEntityInformation();
 
         internal void RefreshEntityInformation()
@@ -1333,6 +1446,7 @@ namespace ServiceBusExplorer.Controls
                 }
             }
         }
+#endif
 
         internal Task ShutdownAsync()
         {
@@ -1549,10 +1663,12 @@ namespace ServiceBusExplorer.Controls
             {
                 parentForm = parentForm.Parent;
             }
+#if NETFRAMEWORK
             if (parentForm is ContainerForm)
             {
                 containerForm = parentForm as ContainerForm;
             }
+#endif
         }
 
         private void cboReceivedMode_SelectedIndexChanged(object sender, EventArgs e)
@@ -1688,6 +1804,7 @@ namespace ServiceBusExplorer.Controls
                     cancellationTokenSource.Dispose();
                 }
 
+#if NETFRAMEWORK
                 if (receiverBrokeredMessageInspector != null)
                 {
                     var disposable = receiverBrokeredMessageInspector as IDisposable;
@@ -1696,6 +1813,7 @@ namespace ServiceBusExplorer.Controls
                         disposable.Dispose();
                     }
                 }
+#endif
 
                 for (var i = 0; i < Controls.Count; i++)
                 {
@@ -1826,8 +1944,12 @@ namespace ServiceBusExplorer.Controls
                 }
                 using (var writer = new StreamWriter(saveFileDialog.FileName))
                 {
+#if NETFRAMEWORK
                     var bodies = brokeredMessages.Select(bm => serviceBusHelper.GetMessageText(bm,
                         MainForm.SingletonMainForm.UseAscii, out _));
+#else
+                    var bodies = brokeredMessages.Select(message => message.BodyText);
+#endif
                     writer.Write(MessageSerializationHelper.Serialize(brokeredMessages, bodies));
                 }
             }
@@ -1840,7 +1962,11 @@ namespace ServiceBusExplorer.Controls
         private string CreateFileName()
         {
             return string.Format(MessageFileFormat,
+#if NETFRAMEWORK
                                  CultureInfo.CurrentCulture.TextInfo.ToTitleCase(serviceBusHelper.Namespace),
+#else
+                                 serviceBusHelper?.FullyQualifiedNamespace ?? "Offline",
+#endif
                                  DateTime.Now.ToString(CultureInfo.InvariantCulture).Replace('/', '-').Replace(':', '-'));
         }
         #endregion
