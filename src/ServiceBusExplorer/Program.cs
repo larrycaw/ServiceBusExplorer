@@ -51,6 +51,8 @@ namespace ServiceBusExplorer
         static void Main(string[] args)
         {
 #if NET
+            // The app uses the updated anchor behavior. The designer runs its own entry point.
+            AppContext.SetSwitch("System.Windows.Forms.AnchorLayoutV2", true);
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
             Application.SetDefaultFont(new System.Drawing.Font("Microsoft Sans Serif", 8.25F));
 #endif

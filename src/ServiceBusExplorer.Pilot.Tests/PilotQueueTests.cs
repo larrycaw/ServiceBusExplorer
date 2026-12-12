@@ -9,7 +9,6 @@ using System.Windows.Forms;
 using Azure;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
-using FastColoredTextBoxNS;
 using ServiceBusExplorer.Controls;
 using ServiceBusExplorer.Forms;
 using ServiceBusExplorer.Helpers;
@@ -87,7 +86,7 @@ public sealed class PilotQueueTests
         tree.SelectedNode = queues["primary"];
         await main.PeekMessageAsync();
         var viewer = Assert.IsType<MessageForm>(Assert.Single(main.OwnedForms));
-        var preview = Find<FastColoredTextBox>(viewer, "txtMessageText");
+        var preview = Find<MessageBodyEditor>(viewer, "txtMessageText");
         Assert.True(preview.ReadOnly);
         Assert.Equal("already queued", preview.Text);
         var properties = Find<DataGridView>(viewer, "propertiesDataGridView");
@@ -105,7 +104,7 @@ public sealed class PilotQueueTests
 
         FindActions(main).DropDownItems[0].PerformClick();
         var composer = Assert.IsType<MessageForm>(Assert.Single(main.OwnedForms, form => form != viewer));
-        var editor = Find<FastColoredTextBox>(composer, "txtMessageText");
+        var editor = Find<MessageBodyEditor>(composer, "txtMessageText");
         Assert.Empty(editor.Text);
         Assert.False(editor.ReadOnly);
         Assert.False(Find<CheckBox>(composer, "chkAutoindent").Enabled);
@@ -345,7 +344,7 @@ public sealed class PilotQueueTests
         tree.SelectedNode = tree.Nodes[0].Nodes[0].Nodes["primary"];
         FindActions(main).DropDownItems[0].PerformClick();
         var composer = Assert.IsType<MessageForm>(Assert.Single(main.OwnedForms));
-        Find<FastColoredTextBox>(composer, "txtMessageText").Text = "fresh";
+        Find<MessageBodyEditor>(composer, "txtMessageText").Text = "fresh";
         var send = composer.SendComposedMessageAsync();
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         main.Close();

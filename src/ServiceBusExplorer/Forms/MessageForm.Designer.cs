@@ -61,7 +61,7 @@ namespace ServiceBusExplorer.Forms
             this.messageListTextPropertiesSplitContainer = new System.Windows.Forms.SplitContainer();
             this.grouperMessageText = new ServiceBusExplorer.Controls.Grouper();
             this.chkAutoindent = new System.Windows.Forms.CheckBox();
-            this.txtMessageText = new FastColoredTextBoxNS.FastColoredTextBox();
+            this.txtMessageText = new ServiceBusExplorer.Controls.MessageBodyEditor();
             this.grouperMessageCustomProperties = new ServiceBusExplorer.Controls.Grouper();
             this.legend = new System.Windows.Forms.Label();
             this.propertiesDataGridView = new System.Windows.Forms.DataGridView();
@@ -430,13 +430,6 @@ namespace ServiceBusExplorer.Forms
             // 
             // MessageForm
             // 
-#if NETFRAMEWORK
-            this.AutoScaleDimensions = new System.Drawing.SizeF(6F, 13F);
-            this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
-#else
-            this.AutoScaleDimensions = new System.Drawing.SizeF(96F, 96F);
-            this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Dpi;
-#endif
             this.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(215)))), ((int)(((byte)(228)))), ((int)(((byte)(242)))));
             this.ClientSize = new System.Drawing.Size(968, 541);
             this.Controls.Add(this.chkRemove);
@@ -494,7 +487,7 @@ namespace ServiceBusExplorer.Forms
         private System.Windows.Forms.Button btnSubmit;
         private System.Windows.Forms.CheckBox chkNewMessageId;
         private System.Windows.Forms.CheckBox chkRemove;
-        private FastColoredTextBoxNS.FastColoredTextBox txtMessageText;
+        private ServiceBusExplorer.Controls.MessageBodyEditor txtMessageText;
         private System.Windows.Forms.CheckBox chkAutoindent;
         private System.Windows.Forms.Label legend;
     }

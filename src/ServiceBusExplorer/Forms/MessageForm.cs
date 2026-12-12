@@ -55,7 +55,7 @@ using System.Windows.Forms;
 
 namespace ServiceBusExplorer.Forms
 {
-    public partial class MessageForm : ThemedForm
+    public partial class MessageForm : MessageFormBase
     {
         #region Private Constants
         //***************************

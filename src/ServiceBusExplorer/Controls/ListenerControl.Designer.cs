@@ -70,7 +70,7 @@
             this.pictFindMessages = new System.Windows.Forms.PictureBox();
             this.messagesDataGridView = new System.Windows.Forms.DataGridView();
             this.grouperMessageText = new ServiceBusExplorer.Controls.Grouper();
-            this.txtMessageText = new FastColoredTextBoxNS.FastColoredTextBox();
+            this.txtMessageText = new ServiceBusExplorer.Controls.MessageBodyEditor();
             this.messagePropertiesSplitContainer = new System.Windows.Forms.SplitContainer();
             this.grouperMessageSystemProperties = new ServiceBusExplorer.Controls.Grouper();
             this.messagePropertyGrid = new System.Windows.Forms.PropertyGrid();
@@ -1240,7 +1240,7 @@
         private Grouper grouperMessageSystemProperties;
         private System.Windows.Forms.PropertyGrid messagePropertyGrid;
         private Grouper grouperMessageText;
-        private FastColoredTextBoxNS.FastColoredTextBox txtMessageText;
+        private ServiceBusExplorer.Controls.MessageBodyEditor txtMessageText;
         private Grouper grouperMessageCustomProperties;
         private System.Windows.Forms.PropertyGrid messageCustomPropertyGrid;
         private System.Windows.Forms.ToolStripMenuItem resubmitMessageToolStripMenuItem;
