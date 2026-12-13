@@ -113,7 +113,7 @@ public sealed class PilotQueueTests
         Assert.False(FindActions(main).Enabled);
         tree.SelectedNode = orders.Nodes["shared"];
         var menu = tree.SelectedNode.ContextMenuStrip;
-        Assert.Equal("Peek message", Assert.Single(menu.Items.Cast<ToolStripItem>()).Text);
+        Assert.Equal(new[] { "Peek message", "Open subscription listener" }, menu.Items.Cast<ToolStripItem>().Select(item => item.Text));
         menu.Show(tree, tree.SelectedNode.Bounds.Location);
         var refunds = ExpandTopic(tree, "refunds");
         tree.SelectedNode = refunds.Nodes["shared"];
@@ -537,6 +537,73 @@ public sealed class PilotQueueTests
     });
 
     [Fact]
+    public Task SubscriptionListenerSettlesOnlyTheSelectedLockedDeliveryOnItsOriginalConnection() => OnDesktopThread(async () =>
+    {
+        using var main = new MainForm(null);
+        main.Show();
+        var broker = new Broker();
+        var catalog = new SubscriptionCatalog();
+        await ConnectAsync(main, broker, catalog);
+        var tree = Find<TreeView>(main, "serviceBusTreeView");
+        var orders = ExpandTopic(tree, "orders").Nodes["shared"];
+        var refunds = ExpandTopic(tree, "refunds").Nodes["shared"];
+        tree.SelectedNode = orders;
+        typeof(TreeView).GetMethod("OnNodeMouseClick", BindingFlags.Instance | BindingFlags.NonPublic)
+            .Invoke(tree, new object[] { new TreeNodeMouseClickEventArgs(refunds, MouseButtons.Right, 1, 0, 0) });
+        refunds.ContextMenuStrip.Show(tree, refunds.Bounds.Location);
+        refunds.ContextMenuStrip.Items[1].PerformClick();
+        var window = Assert.Single(main.OwnedForms);
+        Assert.Equal("Listener for refunds/Subscriptions/shared", window.Text);
+        tree.SelectedNode = orders;
+        var replacement = new Broker("next.servicebus.windows.net");
+        await ConnectAsync(main, replacement);
+        Find<Button>(window, "start").PerformClick();
+        Assert.Equal(("refunds", "shared"), broker.ProcessorSubscription);
+        Assert.Equal(ServiceBusReceiveMode.PeekLock, broker.ProcessorOptions.ReceiveMode);
+        Assert.False(broker.ProcessorOptions.AutoCompleteMessages);
+        var list = Find<ListBox>(window, "deliveries");
+        var button = Find<Button>(window, "complete");
+        var processor = broker.Processor;
+        var wrong = new RecordingReceiver("orders/Subscriptions/shared");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => processor.DeliverAsync(wrong));
+        Assert.Equal(0, wrong.Completions);
+        var first = new RecordingReceiver("refunds/Subscriptions/shared");
+        var selected = new RecordingReceiver("refunds/Subscriptions/shared");
+        var pending = processor.DeliverAsync(first);
+        var completing = processor.DeliverAsync(selected);
+        await list.InvokeAsync(() => { });
+        Assert.Equal(2, list.Items.Count);
+        Assert.Equal(0, first.Completions);
+        Assert.Equal(0, selected.Completions);
+        list.SelectedIndex = 1;
+        button.PerformClick();
+        await completing;
+        Assert.Same(selected.Message, selected.Completed);
+        Assert.Equal(1, selected.Completions);
+        Assert.Equal(0, first.Completions);
+
+        // A fresh validation must reject the surviving delivery if its target changed.
+        catalog.Lookup = (_, name) => Subscription("orders", name);
+        list.SelectedIndex = 0;
+        button.PerformClick();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => pending);
+        Assert.Equal(0, first.Completions);
+
+        var closing = processor.DeliverAsync(first);
+        await list.InvokeAsync(() => { });
+        Assert.Single(list.Items.Cast<object>());
+        await CloseAsync(window);
+        await closing;
+        Assert.Equal(0, first.Completions);
+        Assert.True(processor.Closed);
+        Assert.False(broker.Disposed);
+        await ConnectAsync(main, replacement);
+        Assert.True(broker.Disposed);
+        Assert.Equal(0, replacement.LinksOpened);
+        await CloseAsync(main);
+    });
+
+    [Fact]
     public Task DashboardClicksSelectTheQueueEvenWhenTheTreeIsFiltered() => OnDesktopThread(async () =>
     {
         using var main = new MainForm(null);
@@ -898,6 +965,7 @@ public sealed class PilotQueueTests
         internal ServiceBusMessage Sent;
         internal string LastSenderQueue;
         internal string ProcessorQueue;
+        internal (string Topic, string Subscription) ProcessorSubscription;
         internal ServiceBusProcessorOptions ProcessorOptions;
         internal RecordingProcessor Processor;
         internal int LinksOpened;
@@ -932,6 +1000,14 @@ public sealed class PilotQueueTests
             });
         }
 
+        public override ServiceBusProcessor CreateProcessor(string topicName, string subscriptionName, ServiceBusProcessorOptions options = default)
+        {
+            LinksOpened++;
+            ProcessorSubscription = (topicName, subscriptionName);
+            ProcessorOptions = options;
+            return Processor = new RecordingProcessor();
+        }
+
         public override ServiceBusProcessor CreateProcessor(string queueName, ServiceBusProcessorOptions options = default)
         {
             LinksOpened++;
@@ -957,10 +1033,12 @@ public sealed class PilotQueueTests
         public override ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class RecordingReceiver : ServiceBusReceiver
+    private sealed class RecordingReceiver(string path = "primary") : ServiceBusReceiver
     {
+        public override string EntityPath => path;
+        public override string FullyQualifiedNamespace => "pilot.servicebus.windows.net";
         internal readonly ServiceBusReceivedMessage Message = ServiceBusModelFactory.ServiceBusReceivedMessage(
-            body: BinaryData.FromString("already queued"), messageId: "received-id", lockTokenGuid: Guid.NewGuid(),
+            body: BinaryData.FromString("already queued"), messageId: "received-id", lockedUntil: DateTimeOffset.UtcNow.AddMinutes(1), lockTokenGuid: Guid.NewGuid(),
             properties: new Dictionary<string, object> { ["fixture-property"] = "not for the composer" });
         internal Func<Task> PeekGate;
         internal int Peeks;
@@ -1002,6 +1080,11 @@ public sealed class PilotQueueTests
 
         public override Task StartProcessingAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
         public override Task StopProcessingAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public override Task CloseAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        internal bool Closed;
+        public override Task CloseAsync(CancellationToken cancellationToken = default)
+        {
+            Closed = true;
+            return Task.CompletedTask;
+        }
     }
 }
