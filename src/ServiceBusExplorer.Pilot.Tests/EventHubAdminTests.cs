@@ -22,12 +22,15 @@ public class EventHubAdminTests
         public override DateTimeOffset GetUtcNow() => DateTimeOffset.FromUnixTimeSeconds(1699999700);
     }
 
-    [Fact]
-    public async Task SignsTheEscapedHubWithKeyTextAndFiveMinuteExpiry()
+    [Theory]
+    [InlineData("orders", "fG%2Bnh66i7%2FrM0l93WREM3EfJk%2Fc%2FsQDkRus3vMXuKFY%3D")]
+    [InlineData("OrdersEU", "9mPoo5l4rypYswirHKFXW%2BT1RnUCV2HZJ%2Fw4A%2BroThY%3D")]
+    public async Task SignsTheEscapedHubWithKeyTextAndFiveMinuteExpiry(string hub, string signature)
     {
-        var fixture = new Fixture(checkKnownAnswer: true);
+        var fixture = new Fixture(body: ActiveHub.Replace("orders", hub), expectedHub: hub, expectedSignature: signature);
         using var http = new HttpClient(fixture);
-        await PilotEventHubAdministration.InspectAsync(http, Sas, "orders", default, new FixedClock());
+        Assert.Equal($"sample-ns.servicebus.windows.net/{hub}: 2 partitions; status Active.",
+            await PilotEventHubAdministration.InspectAsync(http, Sas, hub, default, new FixedClock()));
         Assert.Equal(1, fixture.RequestCount);
     }
 
@@ -142,9 +145,10 @@ public class EventHubAdminTests
             await PilotEventHubAdministration.InspectAsync(http, Sas, "orders", default));
     }
 
-    internal sealed class Fixture(HttpStatusCode status = HttpStatusCode.OK,
-        string body = Entry + Description + Partitions + "<Status>Active</Status>" + End,
-        bool checkKnownAnswer = false) : HttpMessageHandler
+    private const string ActiveHub = Entry + Description + Partitions + "<Status>Active</Status>" + End;
+
+    internal sealed class Fixture(HttpStatusCode status = HttpStatusCode.OK, string body = ActiveHub,
+        string expectedHub = "orders", string expectedSignature = null) : HttpMessageHandler
     {
         internal int RequestCount { get; private set; }
 
@@ -153,19 +157,19 @@ public class EventHubAdminTests
             RequestCount++;
             Assert.Equal(HttpMethod.Get, request.Method);
             Assert.Equal(443, request.RequestUri.Port);
-            Assert.Equal("https://sample-ns.servicebus.windows.net/orders?api-version=2014-01", request.RequestUri.AbsoluteUri);
+            Assert.Equal($"https://sample-ns.servicebus.windows.net/{expectedHub}?api-version=2014-01", request.RequestUri.AbsoluteUri);
             Assert.Equal("SharedAccessSignature", request.Headers.Authorization.Scheme);
-            const string resource = "https%3A%2F%2Fsample-ns.servicebus.windows.net%2Forders";
+            var resource = "https%3A%2F%2Fsample-ns.servicebus.windows.net%2F" + expectedHub;
             var fields = request.Headers.Authorization.Parameter.Split('&');
             Assert.Equal(4, fields.Length);
             Assert.Equal("sr=" + resource, fields[0]);
             Assert.Matches(@"^se=[0-9]+$", fields[2]);
             Assert.Equal("skn=owner", fields[3]);
-            if (checkKnownAnswer)
+            if (expectedSignature != null)
             {
                 // Independent test vector verified against Azure.Messaging.EventHubs 5.12.2.
                 Assert.Equal("se=1700000000", fields[2]);
-                Assert.Equal("sig=fG%2Bnh66i7%2FrM0l93WREM3EfJk%2Fc%2FsQDkRus3vMXuKFY%3D", fields[1]);
+                Assert.Equal("sig=" + expectedSignature, fields[1]);
             }
             else
             {
