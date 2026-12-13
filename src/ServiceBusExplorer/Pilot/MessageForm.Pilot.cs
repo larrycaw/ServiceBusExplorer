@@ -136,14 +136,33 @@ namespace ServiceBusExplorer.Forms
             }
 
             grouperMessageCustomProperties.Padding = new Padding(LogicalToDeviceUnits(16), LogicalToDeviceUnits(32),
-                LogicalToDeviceUnits(14), 0);
+                LogicalToDeviceUnits(16), 0);
             propertiesDataGridView.Dock = DockStyle.Fill;
             propertiesDataGridView.BringToFront(); // Reserve the bottom-docked legend before filling the panel.
+            propertiesDataGridView.Resize += (_, _) => AlignFooterControlsWithPropertiesGrid();
+            AlignFooterControlsWithPropertiesGrid();
 
             chkAutoindent.Anchor = AnchorStyles.Top | AnchorStyles.Left;
             grouperMessageText.Layout += (sender, args) =>
                 chkAutoindent.Left = grouperMessageText.ClientSize.Width - LogicalToDeviceUnits(32) - chkAutoindent.Width;
             grouperMessageText.PerformLayout();
+        }
+
+        private void AlignFooterControlsWithPropertiesGrid()
+        {
+            var gridLeft = propertiesDataGridView.Left;
+            var gridRight = propertiesDataGridView.Right;
+            for (var parent = propertiesDataGridView.Parent; parent != null && parent != this; parent = parent.Parent)
+            {
+                gridLeft += parent.Left;
+                gridRight += parent.Left;
+            }
+
+            var spacing = LogicalToDeviceUnits(12);
+            lblReceiverInspector.Left = gridLeft;
+            cboSenderInspector.Left = lblReceiverInspector.Right + spacing;
+            cboBodyType.Left = gridRight - cboBodyType.Width;
+            lblBody.Left = cboBodyType.Left - spacing - lblBody.Width;
         }
 
         private async void btnSubmit_Click(object sender, EventArgs e) => await SendComposedMessageAsync();
