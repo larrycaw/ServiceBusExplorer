@@ -301,18 +301,20 @@ namespace ServiceBusExplorer.Forms
             }
             finally
             {
-                if (release != null) await ReleaseConnectionAsync(release, readsToDrain, method);
+                if (release != null) await ReleaseConnectionAsync(release, readsToDrain, installed);
             }
         }
 
-        private async Task ReleaseConnectionAsync(DesktopServiceBusConnection release, Task[] readsToDrain, SignInMethod method)
+        private async Task ReleaseConnectionAsync(DesktopServiceBusConnection release, Task[] readsToDrain, bool installed)
         {
             try { await Task.WhenAll(readsToDrain); }
             catch { /* The original read handlers report errors for the active connection. */ }
             try { await release.DisposeAsync(); }
-            catch (ArgumentException) when (method != SignInMethod.NamespaceSas)
+            catch (Exception)
             {
-                WriteToLog("Connection cleanup failed. Check the active namespace before reconnecting.");
+                if (!closing) WriteToLog(installed
+                    ? "Connected, but the previous connection could not be closed."
+                    : "The unused connection could not be closed. The active connection was unchanged.");
             }
         }
 
@@ -325,8 +327,7 @@ namespace ServiceBusExplorer.Forms
             }
             else
             {
-                if (error is ArgumentException argument && !string.IsNullOrWhiteSpace(argument.Message))
-                    return argument.Message;
+                if (error is ArgumentException) return "The Service Bus client could not be configured.";
                 var guidance = EntraFailureMessage(method, error);
                 if (guidance != null) return guidance;
             }
@@ -346,7 +347,8 @@ namespace ServiceBusExplorer.Forms
             if (error is Azure.Identity.AuthenticationFailedException || error is Microsoft.Identity.Client.MsalException)
             {
                 var mode = method == SignInMethod.WindowsBroker ? "Windows broker" : "System browser";
-                return $"{mode} sign-in failed. Enter the namespace's tenant ID and choose a work or school account with access. " +
+                return $"{mode} sign-in failed. Choose a work or school account with access. " +
+                    "Tenant ID is optional. If the namespace is in another directory, enter that directory's tenant ID. " +
                     "If sign-in is still blocked, ask your administrator to check consent and Conditional Access.";
             }
             if (error is DesktopEntraConnection.DiscoveryTimeoutException timeout) return timeout.Message;

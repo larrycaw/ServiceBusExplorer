@@ -117,20 +117,21 @@ public sealed class PilotQueueTests
         while (!broker.Disposed) await Task.Delay(10, timeout.Token);
         Assert.Equal(duringEnumeration, catalog.Enumerated);
         var messages = Find<ListBox>(main, "lstLog").Items.Cast<string>().ToArray();
-        Assert.Equal(choice + " sign-in failed. Enter the namespace's tenant ID and choose a work or school account with access. " +
+        Assert.Equal(choice + " sign-in failed. Choose a work or school account with access. " +
+            "Tenant ID is optional. If the namespace is in another directory, enter that directory's tenant ID. " +
             "If sign-in is still blocked, ask your administrator to check consent and Conditional Access.", messages.Last());
         Assert.DoesNotContain(messages, message => message.Contains("private"));
         await CloseAsync(main);
     });
 
     [Fact]
-    public Task EntraMenuPreservesFactoryArgumentGuidanceAndValidatesTenantBeforeFactory() => OnDesktopThread(async () =>
+    public Task EntraMenuShowsSafeSetupGuidanceAndValidatesTenantBeforeFactory() => OnDesktopThread(async () =>
     {
         var attempts = 0;
         using var main = new MainForm(null, (_, _) =>
         {
             attempts++;
-            throw new ArgumentException("The Service Bus client could not be configured.");
+            throw new ArgumentException("private tenant and account details");
         }, TimeSpan.FromMinutes(3));
         main.Show();
         var log = Find<ListBox>(main, "lstLog");
@@ -141,28 +142,59 @@ public sealed class PilotQueueTests
         SubmitEntraDialog(main, "System browser", "");
         Assert.Equal(1, attempts);
         Assert.Equal("The Service Bus client could not be configured.", log.Items.Cast<string>().Last());
+        Assert.DoesNotContain(log.Items.Cast<string>(), message => message.Contains("private"));
         await CloseAsync(main);
     });
 
-    [Fact]
-    public Task EntraMenuRedactsCleanupArgumentsAndKeepsTheNewConnection() => OnDesktopThread(async () =>
+    [Theory]
+    [InlineData("System browser", false, true)]
+    [InlineData("System browser", false, false)]
+    [InlineData("System browser", true, false)]
+    [InlineData("Windows broker", true, true)]
+    [InlineData("SAS", false, true)]
+    [InlineData("SAS", false, false)]
+    [InlineData("SAS", true, false)]
+    public Task CleanupFailurePreservesConnectionOutcomeAndPeekTarget(string mode, bool discoveryFails, bool argumentError) => OnDesktopThread(async () =>
     {
-        var previous = new Broker { DisposeError = new ArgumentException("private cleanup details") };
-        var current = new Broker("sample-ns.servicebus.windows.net");
-        using var main = new MainForm(null, (_, _) => new DesktopServiceBusConnection(current, new QueueCatalog()),
+        var previous = new Broker();
+        var candidate = new Broker("sample-ns.servicebus.windows.net");
+        var released = discoveryFails ? candidate : previous;
+        var active = discoveryFails ? previous : candidate;
+        released.DisposeError = argumentError
+            ? new ArgumentException("private cleanup argument")
+            : new InvalidOperationException("private cleanup failure");
+        QueueCatalog catalog = discoveryFails ? new FailingEntraCatalog(true) : new QueueCatalog();
+        using var main = new MainForm(null, (_, _) => new DesktopServiceBusConnection(candidate, catalog),
             TimeSpan.FromMinutes(3));
         main.Show();
         await ConnectAsync(main, previous);
 
-        SubmitEntraDialog(main, "System browser", "");
+        if (mode == "SAS") await ConnectAsync(main, candidate, catalog);
+        else SubmitEntraDialog(main, mode, "");
+
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        while (!previous.Disposed) await Task.Delay(10, timeout.Token);
+        while (!released.Disposed) await Task.Delay(10, timeout.Token);
         var messages = Find<ListBox>(main, "lstLog").Items.Cast<string>().ToArray();
-        Assert.Equal("Connection cleanup failed. Check the active namespace before reconnecting.", messages.Last());
+        if (discoveryFails)
+        {
+            var expected = mode == "SAS" ? "Connection failed (AuthenticationFailedException)." : mode + " sign-in failed.";
+            Assert.Contains(messages, message => message.StartsWith(expected, StringComparison.Ordinal));
+            Assert.Equal("The unused connection could not be closed. The active connection was unchanged.", messages.Last());
+        }
+        else
+        {
+            Assert.Equal("Connected, but the previous connection could not be closed.", messages.Last());
+        }
         Assert.DoesNotContain(messages, message => message.Contains("private"));
-        Assert.False(current.Disposed);
+        Assert.False(active.Disposed);
+        var tree = Find<TreeView>(main, "serviceBusTreeView");
+        tree.SelectedNode = tree.Nodes[0].Nodes[0].Nodes["primary"];
+        await main.PeekMessageAsync();
+        Assert.Equal(1, active.Receiver.Peeks);
+        Assert.Equal(0, released.Receiver.Peeks);
+        await CloseAsync(Assert.Single(main.OwnedForms));
         await CloseAsync(main);
-        Assert.True(current.Disposed);
+        Assert.True(active.Disposed);
     });
 
     [Theory]
@@ -1536,7 +1568,7 @@ public sealed class PilotQueueTests
         internal RecordingProcessor Processor;
         internal int LinksOpened;
         internal bool Disposed;
-        internal ArgumentException DisposeError;
+        internal Exception DisposeError;
         internal Func<Task> SendGate;
 
         internal readonly List<(string Topic, string Subscription)> Subscriptions = new();
@@ -1590,7 +1622,8 @@ public sealed class PilotQueueTests
         public override ValueTask DisposeAsync()
         {
             Disposed = true;
-            if (DisposeError != null) throw DisposeError;
+            if (DisposeError is ArgumentException) throw DisposeError;
+            if (DisposeError != null) return ValueTask.FromException(DisposeError);
             return ValueTask.CompletedTask;
         }
     }
