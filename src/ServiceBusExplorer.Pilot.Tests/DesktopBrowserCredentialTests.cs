@@ -29,9 +29,10 @@ public sealed class DesktopBrowserCredentialTests
     private static readonly TokenRequestContext Messaging = new([Scope]);
 
     [Theory]
-    [InlineData("")]
-    [InlineData(Tenant)]
-    public async Task FirstPeekSilentlyGetsASeparateTokenForTheSelectedAccount(string tenant)
+    [InlineData("", "organizations")]
+    [InlineData(Tenant, Tenant)]
+    [InlineData("ABCD1234123412341234123456789ABC", Tenant)]
+    public async Task FirstPeekSilentlyGetsASeparateTokenForTheSelectedAccount(string tenant, string expectedTenant)
     {
         using var entra = new OfflineEntra();
         var credential = entra.Connect(tenant);
@@ -46,7 +47,7 @@ public sealed class DesktopBrowserCredentialTests
         Assert.Equal(defaults.ClientId, login["client_id"]);
         Assert.Equal(defaults.AuthorityHost.GetLeftPart(UriPartial.Authority), entra.LoginAuthority);
         Assert.Equal("select_account", login["prompt"]);
-        Assert.Equal(tenant.Length == 0 ? "organizations" : tenant, entra.LoginTenant);
+        Assert.Equal(expectedTenant, entra.LoginTenant);
         AssertCae(login);
         Assert.Equal("token-1", discovery.Token);
         Assert.Equal("token-2", peek.Token);
@@ -152,19 +153,34 @@ public sealed class DesktopBrowserCredentialTests
             entra.TokenRequests.Select(request => request["grant_type"]));
     }
 
+    [Fact]
+    public async Task NonCaeSignInPreservesValidChallengeWithoutAddingCapabilities()
+    {
+        using var entra = new OfflineEntra();
+        var credential = entra.Connect(Tenant);
+        const string claims = """{"access_token":{"acrs":{"values":["c1"]},"xms_cc":{"values":["other"]}}}""";
+        var request = new TokenRequestContext([Scope], claims: claims, isCaeEnabled: false);
+
+        await credential.GetTokenAsync(request, default);
+
+        Assert.Equal(claims, Assert.Single(entra.BrowserRequests)["claims"]);
+        Assert.Equal(claims, Assert.Single(entra.TokenRequests)["claims"]);
+    }
+
     [Theory]
-    [InlineData("[null]")]
-    [InlineData("[true]")]
-    [InlineData("[1]")]
-    [InlineData("[{}]")]
-    [InlineData("[\"CP1\",false]")]
-    [InlineData("null")]
-    public async Task MalformedCapabilitiesFailBeforeOpeningTheBrowser(string values)
+    [InlineData(true, "[null]")]
+    [InlineData(true, "[true]")]
+    [InlineData(true, "[1]")]
+    [InlineData(false, "[1]")]
+    [InlineData(true, "[{}]")]
+    [InlineData(true, "[\"CP1\",false]")]
+    [InlineData(true, "null")]
+    public async Task MalformedCapabilitiesFailBeforeOpeningTheBrowser(bool cae, string values)
     {
         using var entra = new OfflineEntra();
         var credential = entra.Connect(Tenant);
         var claims = "{\"access_token\":{\"xms_cc\":{\"values\":" + values + "}}}";
-        var request = new TokenRequestContext([Scope], claims: claims, isCaeEnabled: true);
+        var request = new TokenRequestContext([Scope], claims: claims, isCaeEnabled: cae);
         var error = await Assert.ThrowsAsync<AuthenticationFailedException>(() => credential.GetTokenAsync(request, default).AsTask());
         Assert.Equal("Microsoft Entra returned an invalid claims challenge.", error.Message);
         Assert.Empty(entra.BrowserRequests);

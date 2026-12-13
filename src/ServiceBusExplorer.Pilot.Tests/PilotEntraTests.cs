@@ -30,6 +30,7 @@ public class PilotEntraTests
     {
         var defaults = new InteractiveBrowserCredentialOptions();
         var options = DesktopEntraConnection.CredentialOptions(tenant, false, IntPtr.Zero);
+        Assert.Equal(tenant.Length == 0 ? "organizations" : tenant, options.TenantId);
         Assert.True(Guid.TryParse(options.ClientId, out var id));
         Assert.NotEqual(Guid.Empty, id);
         Assert.Equal(defaults.ClientId, options.ClientId);
