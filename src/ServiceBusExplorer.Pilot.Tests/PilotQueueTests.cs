@@ -123,6 +123,49 @@ public sealed class PilotQueueTests
         await CloseAsync(main);
     });
 
+    [Fact]
+    public Task EntraMenuShowsInputGuidanceAndRedactsFactoryArguments() => OnDesktopThread(async () =>
+    {
+        var attempts = 0;
+        using var main = new MainForm(null, (_, _) =>
+        {
+            attempts++;
+            throw new ArgumentException("private factory details");
+        }, TimeSpan.FromMinutes(3));
+        main.Show();
+        var log = Find<ListBox>(main, "lstLog");
+        SubmitEntraDialog(main, "System browser", "private invalid tenant");
+        Assert.Equal(0, attempts);
+        Assert.Equal("Enter a tenant GUID or leave it blank.", log.Items.Cast<string>().Last());
+
+        SubmitEntraDialog(main, "System browser", "");
+        Assert.Equal(1, attempts);
+        Assert.Equal("Connection failed (ArgumentException).", log.Items.Cast<string>().Last());
+        Assert.DoesNotContain(log.Items.Cast<string>(), message => message.Contains("private"));
+        await CloseAsync(main);
+    });
+
+    [Fact]
+    public Task EntraMenuRedactsCleanupArgumentsAndKeepsTheNewConnection() => OnDesktopThread(async () =>
+    {
+        var previous = new Broker { DisposeError = new ArgumentException("private cleanup details") };
+        var current = new Broker("sample-ns.servicebus.windows.net");
+        using var main = new MainForm(null, (_, _) => new DesktopServiceBusConnection(current, new QueueCatalog()),
+            TimeSpan.FromMinutes(3));
+        main.Show();
+        await ConnectAsync(main, previous);
+
+        SubmitEntraDialog(main, "System browser", "");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!previous.Disposed) await Task.Delay(10, timeout.Token);
+        var messages = Find<ListBox>(main, "lstLog").Items.Cast<string>().ToArray();
+        Assert.Equal("Connection cleanup failed. Check the active namespace before reconnecting.", messages.Last());
+        Assert.DoesNotContain(messages, message => message.Contains("private"));
+        Assert.False(current.Disposed);
+        await CloseAsync(main);
+        Assert.True(current.Disposed);
+    });
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -1494,6 +1537,7 @@ public sealed class PilotQueueTests
         internal RecordingProcessor Processor;
         internal int LinksOpened;
         internal bool Disposed;
+        internal ArgumentException DisposeError;
         internal Func<Task> SendGate;
 
         internal readonly List<(string Topic, string Subscription)> Subscriptions = new();
@@ -1547,6 +1591,7 @@ public sealed class PilotQueueTests
         public override ValueTask DisposeAsync()
         {
             Disposed = true;
+            if (DisposeError != null) throw DisposeError;
             return ValueTask.CompletedTask;
         }
     }

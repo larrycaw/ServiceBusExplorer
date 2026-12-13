@@ -226,7 +226,8 @@ namespace ServiceBusExplorer.Forms
                     (candidate, token) => DesktopEntraConnection.DiscoverQueuesAsync(candidate, entraDiscoveryTimeout, token),
                     useBroker ? SignInMethod.WindowsBroker : SignInMethod.SystemBrowser);
             }
-            catch (ArgumentException ex) { WriteToLog(ex.Message); }
+            catch (DesktopEntraConnection.InputException ex) { WriteToLog(ex.Message); }
+            catch (ArgumentException) { WriteToLog("Microsoft Entra setup failed. Check the sign-in method and reconnect."); }
         }
 
         private Task ConnectAsync(string connectionString)
@@ -300,12 +301,18 @@ namespace ServiceBusExplorer.Forms
             }
             finally
             {
-                if (release != null)
-                {
-                    try { await Task.WhenAll(readsToDrain); }
-                    catch { /* The original read handlers report errors for the active connection. */ }
-                    await release.DisposeAsync();
-                }
+                if (release != null) await ReleaseConnectionAsync(release, readsToDrain, method);
+            }
+        }
+
+        private async Task ReleaseConnectionAsync(DesktopServiceBusConnection release, Task[] readsToDrain, SignInMethod method)
+        {
+            try { await Task.WhenAll(readsToDrain); }
+            catch { /* The original read handlers report errors for the active connection. */ }
+            try { await release.DisposeAsync(); }
+            catch (ArgumentException) when (method != SignInMethod.NamespaceSas)
+            {
+                WriteToLog("Connection cleanup failed. Check the active namespace before reconnecting.");
             }
         }
 

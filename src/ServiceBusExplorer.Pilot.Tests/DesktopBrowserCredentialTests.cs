@@ -24,15 +24,18 @@ namespace ServiceBusExplorer.Pilot.Tests;
 public sealed class DesktopBrowserCredentialTests
 {
     private const string Tenant = "abcd1234-1234-1234-1234-123456789abc";
+    private const string SelectedOrganization = "107acc12-2345-4567-89ab-9876543210fe";
     private const string Scope = "https://servicebus.azure.net/.default";
     private static readonly TokenRequestContext Discovery = new([Scope], isCaeEnabled: true);
     private static readonly TokenRequestContext Messaging = new([Scope]);
 
     [Theory]
-    [InlineData("", "organizations")]
-    [InlineData(Tenant, Tenant)]
-    [InlineData("ABCD1234123412341234123456789ABC", Tenant)]
-    public async Task FirstPeekSilentlyGetsASeparateTokenForTheSelectedAccount(string tenant, string expectedTenant)
+    [InlineData("", "organizations", SelectedOrganization)]
+    [InlineData(Tenant, Tenant, Tenant)]
+    [InlineData(SelectedOrganization, SelectedOrganization, SelectedOrganization)]
+    [InlineData("ABCD1234123412341234123456789ABC", Tenant, Tenant)]
+    public async Task FirstPeekSilentlyGetsASeparateTokenForTheSelectedAccount(
+        string tenant, string expectedAuthorityTenant, string expectedIssuedTenant)
     {
         using var entra = new OfflineEntra();
         var credential = entra.Connect(tenant);
@@ -47,7 +50,9 @@ public sealed class DesktopBrowserCredentialTests
         Assert.Equal(defaults.ClientId, login["client_id"]);
         Assert.Equal(defaults.AuthorityHost.GetLeftPart(UriPartial.Authority), entra.LoginAuthority);
         Assert.Equal("select_account", login["prompt"]);
-        Assert.Equal(expectedTenant, entra.LoginTenant);
+        Assert.Equal(expectedAuthorityTenant, entra.LoginTenant);
+        Assert.Equal(expectedIssuedTenant, entra.SignInTenant);
+        Assert.Equal(new[] { expectedAuthorityTenant, expectedIssuedTenant }, entra.TokenTenants);
         AssertCae(login);
         Assert.Equal("token-1", discovery.Token);
         Assert.Equal("token-2", peek.Token);
@@ -322,6 +327,8 @@ public sealed class DesktopBrowserCredentialTests
         internal readonly List<NameValueCollection> TokenRequests = [];
         internal string LoginAuthority;
         internal string LoginTenant;
+        internal string SignInTenant;
+        internal readonly List<string> TokenTenants = [];
         internal string RefreshError;
         internal string RefreshClaims;
         internal bool DenyAuthorizationCode;
@@ -332,7 +339,12 @@ public sealed class DesktopBrowserCredentialTests
         internal DesktopBrowserCredential Connect(string tenant)
         {
             var options = DesktopEntraConnection.CredentialOptions(tenant, false, IntPtr.Zero);
-            return new DesktopBrowserCredential(options, this, (request, token) => request.WithCustomWebUi(this).ExecuteAsync(token));
+            return new DesktopBrowserCredential(options, this, async (request, token) =>
+            {
+                var result = await request.WithCustomWebUi(this).ExecuteAsync(token);
+                SignInTenant = result.TenantId;
+                return result;
+            });
         }
 
         public HttpClient GetHttpClient() => client;
@@ -352,6 +364,8 @@ public sealed class DesktopBrowserCredentialTests
             Assert.Equal(HttpMethod.Post, request.Method);
             Assert.EndsWith("/oauth2/v2.0/token", request.RequestUri.AbsolutePath);
             var form = HttpUtility.ParseQueryString(await request.Content.ReadAsStringAsync(cancellationToken));
+            var authorityTenant = request.RequestUri.Segments[1].TrimEnd('/');
+            TokenTenants.Add(authorityTenant);
             TokenRequests.Add(form);
             if (RefreshError != null && (form["grant_type"] == "refresh_token" || DenyAuthorizationCode))
             {
@@ -361,14 +375,17 @@ public sealed class DesktopBrowserCredentialTests
                         Encoding.UTF8, "application/json")
                 };
             }
-            var id = Encode(new { tid = Tenant, oid = User, preferred_username = "user@example.invalid" });
+            // The organizations authority lets a user choose a directory. MSAL then
+            // redeems the refresh token at the concrete tenant for this test account.
+            var issuedTenant = authorityTenant == "organizations" ? SelectedOrganization : authorityTenant;
+            var id = Encode(new { tid = issuedTenant, oid = User, preferred_username = "user@example.invalid" });
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(JsonSerializer.Serialize(new
                 {
                     token_type = "Bearer", expires_in = 3600, scope = Scope,
                     access_token = "token-" + TokenRequests.Count, refresh_token = "offline-" + User,
-                    id_token = $"e30.{id}.offline", client_info = Encode(new { uid = User, utid = Tenant })
+                    id_token = $"e30.{id}.offline", client_info = Encode(new { uid = User, utid = issuedTenant })
                 }), Encoding.UTF8, "application/json")
             };
         }

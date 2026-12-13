@@ -47,7 +47,7 @@ public class PilotEntraTests
     [InlineData(@"sample-ns\queue")]
     public void NamespaceHostExplainsHowToRemoveADomainOrPath(string value)
     {
-        var error = Assert.Throws<ArgumentException>(() => DesktopEntraConnection.NamespaceHost(value));
+        var error = Assert.Throws<DesktopEntraConnection.InputException>(() => DesktopEntraConnection.NamespaceHost(value));
         Assert.Equal("Enter the public Azure namespace name without a domain or path.", error.Message);
     }
 
@@ -56,7 +56,7 @@ public class PilotEntraTests
     {
         foreach (var value in new[] { "short", new string('n', 51), "sample_ns", "1sample", "sample-" })
         {
-            var error = Assert.Throws<ArgumentException>(() => DesktopEntraConnection.NamespaceHost(value));
+            var error = Assert.Throws<DesktopEntraConnection.InputException>(() => DesktopEntraConnection.NamespaceHost(value));
             Assert.Equal("Use 6 to 50 letters, digits or hyphens. Start the namespace name with a letter and end with a letter or digit.", error.Message);
         }
     }
@@ -73,7 +73,7 @@ public class PilotEntraTests
     public void BrokerRequiresAnOwnerAndPreservesTheTenant()
     {
         var tenant = Guid.NewGuid().ToString();
-        Assert.Throws<ArgumentException>(() => DesktopEntraConnection.CredentialOptions(tenant, true, IntPtr.Zero));
+        Assert.Throws<DesktopEntraConnection.InputException>(() => DesktopEntraConnection.CredentialOptions(tenant, true, IntPtr.Zero));
         var options = DesktopEntraConnection.CredentialOptions(tenant, true, new IntPtr(42));
         Assert.IsType<InteractiveBrowserCredentialBrokerOptions>(options);
         Assert.Equal(tenant, options.TenantId);
