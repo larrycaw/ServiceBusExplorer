@@ -304,16 +304,8 @@ namespace ServiceBusExplorer.Forms
             }
             else
             {
-                if (method == SignInMethod.WindowsBroker && DesktopEntraConnection.IsBrokerLoadFailure(error))
-                    return "Windows broker could not load or initialize its native component. " +
-                        "Restore the complete Windows x64 pilot build including msalruntime.dll, or choose File > Connect with Microsoft Entra > System browser.";
-                if (error is Azure.Identity.AuthenticationFailedException || error is Microsoft.Identity.Client.MsalException)
-                {
-                    var mode = method == SignInMethod.WindowsBroker ? "Windows broker" : "System browser";
-                    return $"{mode} sign-in failed. Enter the namespace's tenant ID and choose a work or school account with access. " +
-                        "If sign-in is still blocked, ask your administrator to check consent and Conditional Access.";
-                }
-                if (error is DesktopEntraConnection.DiscoveryTimeoutException timeout) return timeout.Message;
+                var guidance = EntraFailureMessage(method, error);
+                if (guidance != null) return guidance;
             }
             if (error is Azure.RequestFailedException request)
             {
@@ -321,6 +313,21 @@ namespace ServiceBusExplorer.Forms
                 return $"Queue discovery failed (HTTP {request.Status}). Check the namespace and {hint} permissions.";
             }
             return $"Connection failed ({error.GetType().Name}).";
+        }
+
+        private static string EntraFailureMessage(SignInMethod method, Exception error)
+        {
+            if (method == SignInMethod.WindowsBroker && DesktopEntraConnection.IsBrokerLoadFailure(error))
+                return "Windows broker could not load or initialize its native component. " +
+                    "Restore the complete Windows x64 pilot build including msalruntime.dll, or choose File > Connect with Microsoft Entra > System browser.";
+            if (error is Azure.Identity.AuthenticationFailedException || error is Microsoft.Identity.Client.MsalException)
+            {
+                var mode = method == SignInMethod.WindowsBroker ? "Windows broker" : "System browser";
+                return $"{mode} sign-in failed. Enter the namespace's tenant ID and choose a work or school account with access. " +
+                    "If sign-in is still blocked, ask your administrator to check consent and Conditional Access.";
+            }
+            if (error is DesktopEntraConnection.DiscoveryTimeoutException timeout) return timeout.Message;
+            return null;
         }
 
         private void ShowEntityTree(IEnumerable<string> names)

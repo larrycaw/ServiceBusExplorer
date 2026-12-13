@@ -126,11 +126,7 @@ namespace ServiceBusExplorer.Helpers
             try
             {
                 var root = JsonNode.Parse(claims) as JsonObject ?? throw new JsonException();
-                var access = GetOrAdd(root, "access_token", new JsonObject()).AsObject();
-                var capabilities = GetOrAdd(access, "xms_cc", new JsonObject()).AsObject();
-                var values = GetOrAdd(capabilities, "values", new JsonArray()).AsArray();
-                if (values.Any(value => value?.GetValueKind() != JsonValueKind.String))
-                    throw new JsonException();
+                var values = GetValidatedCapabilities(root);
                 if (!cae) return claims;
                 if (!values.Any(value => string.Equals(value.GetValue<string>(), "CP1", StringComparison.OrdinalIgnoreCase)))
                     values.Add("CP1");
@@ -140,6 +136,16 @@ namespace ServiceBusExplorer.Helpers
             {
                 throw new AuthenticationFailedException("Microsoft Entra returned an invalid claims challenge.");
             }
+        }
+
+        private static JsonArray GetValidatedCapabilities(JsonObject root)
+        {
+            var access = GetOrAdd(root, "access_token", new JsonObject()).AsObject();
+            var capabilities = GetOrAdd(access, "xms_cc", new JsonObject()).AsObject();
+            var values = GetOrAdd(capabilities, "values", new JsonArray()).AsArray();
+            if (values.Any(value => value?.GetValueKind() != JsonValueKind.String))
+                throw new JsonException();
+            return values;
 
             static JsonNode GetOrAdd(JsonObject parent, string name, JsonNode fallback)
             {
