@@ -524,8 +524,10 @@ public sealed class PilotQueueTests
         using var main = new MainForm(null, () => fixture);
         main.Show();
         var command = FileMenu(main).DropDownItems.Cast<ToolStripItem>().Single(item => item.Text == "Inspect Event Hub (SAS)");
+        ParameterForm submitted = null;
         SubmitParameters(main, command, dialog =>
         {
+            submitted = dialog;
             var input = Find<TextBox>(dialog, "txtNamespace SAS key connection string");
             Assert.True(input.UseSystemPasswordChar);
             input.Text = $"Endpoint=sb://sample-ns.servicebus.windows.net{port}/;SharedAccessKeyName=owner;SharedAccessKey={EventHubAdminTests.TestKey}";
@@ -533,6 +535,7 @@ public sealed class PilotQueueTests
         });
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         while (!command.Enabled) await Task.Delay(10, timeout.Token);
+        Assert.True(submitted.IsDisposed);
         Assert.Equal(expectedRequests, fixture.RequestCount);
         var expected = expectedRequests == 1 ? "sample-ns.servicebus.windows.net/orders: 2 partitions; status Active."
             : "Invalid Event Hub input. Enter a public namespace SAS key connection string and a single Event Hub name.";

@@ -33,8 +33,16 @@ namespace ServiceBusExplorer.Forms
         private ParameterForm ServicePrompt(string title, params string[] fields)
         {
             var prompt = new ParameterForm(title, fields, new string[fields.Length], new bool[fields.Length]);
-            ((TextBox)prompt.Controls.Find("txt" + fields[0], true).Single()).UseSystemPasswordChar = true;
-            return prompt;
+            try
+            {
+                ((TextBox)prompt.Controls.Find("txt" + fields[0], true).Single()).UseSystemPasswordChar = true;
+                return prompt;
+            }
+            catch
+            {
+                prompt.Dispose();
+                throw;
+            }
         }
 
         private async Task InspectEventHubAsync(CancellationToken token)
