@@ -1,9 +1,12 @@
 using System;
 using System.ComponentModel;
+using System.Drawing;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using System.Windows.Forms.VisualStyles;
 using Azure.Messaging.ServiceBus;
 using ServiceBusExplorer.Helpers;
+using ServiceBusExplorer.UIHelpers.Theming;
 using ServiceBusExplorer.Utilities.Helpers;
 
 namespace ServiceBusExplorer.Forms
@@ -60,6 +63,7 @@ namespace ServiceBusExplorer.Forms
             btnSubmit.Enabled = composing;
             chkNewMessageId.Visible = composing;
             chkAutoindent.Enabled = false;
+            chkAutoindent.Paint += PaintDisabledAutoindent;
             if (!composing)
             {
                 legend.Visible = false;
@@ -87,6 +91,28 @@ namespace ServiceBusExplorer.Forms
             {
                 if (sending && args.CloseReason == CloseReason.UserClosing) args.Cancel = true;
             };
+        }
+
+        private void PaintDisabledAutoindent(object sender, PaintEventArgs e)
+        {
+            if (chkAutoindent.Enabled || !ThemeManager.IsDark) return;
+
+            // WinForms substitutes a shadow of BackColor for disabled checkbox text.
+            // Repaint only the caption, leaving the native check mark and padding intact.
+            var glyph = CheckBoxRenderer.GetGlyphSize(e.Graphics, CheckBoxState.CheckedDisabled).Width;
+            if (!Application.RenderWithVisualStyles) glyph = chkAutoindent.LogicalToDeviceUnits(glyph);
+            var padding = chkAutoindent.Padding;
+            var rtl = chkAutoindent.RightToLeft == RightToLeft.Yes;
+            var caption = new Rectangle(padding.Left + (rtl ? 0 : glyph), padding.Top,
+                chkAutoindent.ClientSize.Width - padding.Horizontal - glyph,
+                chkAutoindent.ClientSize.Height - padding.Vertical);
+            if (caption.Width <= 0 || caption.Height <= 0) return;
+
+            using var background = new SolidBrush(chkAutoindent.BackColor);
+            e.Graphics.FillRectangle(background, caption);
+            var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.PreserveGraphicsClipping;
+            if (rtl) flags |= TextFormatFlags.RightToLeft | TextFormatFlags.Right;
+            TextRenderer.DrawText(e.Graphics, chkAutoindent.Text, chkAutoindent.Font, caption, chkAutoindent.ForeColor, flags);
         }
 
         private void ConfigureEditorLayout()
