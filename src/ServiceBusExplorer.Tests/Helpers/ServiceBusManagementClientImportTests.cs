@@ -47,7 +47,7 @@ namespace ServiceBusExplorer.Tests.Helpers
             foreach (var entity in new[] { "Subscription", "ConsumerGroup" })
                 foreach (var location in new[] { "parent", "child" })
                     foreach (var shape in new[] { "missing", "duplicate", "different-xml-namespace", "non-text" })
-                        yield return new object[] { entity, location, shape };
+                        yield return [entity, location, shape];
         }
 
         [Theory]
@@ -130,8 +130,8 @@ namespace ServiceBusExplorer.Tests.Helpers
 
             public string Scheme { get; set; }
             public WriteToLogDelegate WriteToLog { get; set; }
-            public event IServiceBusEntity.EventHandler OnCreate { add { } remove { } }
-            public event IServiceBusEntity.EventHandler OnDelete { add { } remove { } }
+            public event IServiceBusEntity.EventHandler OnCreate { add => _ = value; remove => _ = value; }
+            public event IServiceBusEntity.EventHandler OnDelete { add => _ = value; remove => _ = value; }
             public Task<IEnumerable<Legacy.EventHubDescription>> GetEventHubsAsync() => throw new NotSupportedException();
             public Task<Legacy.EventHubDescription> GetEventHubAsync(string path) => throw new NotSupportedException();
             public Task<Legacy.EventHubDescription> UpdateEventHubAsync(Legacy.EventHubDescription description) => throw new NotSupportedException();
