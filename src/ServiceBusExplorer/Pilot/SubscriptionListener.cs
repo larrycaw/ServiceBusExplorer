@@ -75,7 +75,7 @@ namespace ServiceBusExplorer.Controls
         }
 
         private bool IsLocked(Delivery delivery) => !lifetime.IsCancellationRequested &&
-            !delivery.Owner.CancellationToken.IsCancellationRequested && !delivery.Owner.MessageLockCancellationToken.IsCancellationRequested &&
+            !delivery.Owner.CancellationToken.IsCancellationRequested &&
             delivery.Owner.Message.LockedUntil > DateTimeOffset.UtcNow;
 
         private void UpdateAction() => complete.Enabled = deliveries.SelectedItem is Delivery delivery &&
@@ -92,7 +92,7 @@ namespace ServiceBusExplorer.Controls
             var delivery = new Delivery(args);
             var remaining = args.Message.LockedUntil - DateTimeOffset.UtcNow;
             if (remaining <= TimeSpan.Zero) return;
-            using var lockLifetime = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, args.CancellationToken, args.MessageLockCancellationToken);
+            using var lockLifetime = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, args.CancellationToken);
             lockLifetime.CancelAfter(remaining);
             try
             {

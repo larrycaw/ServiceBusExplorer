@@ -536,6 +536,27 @@ public sealed class PilotQueueTests
         await CloseAsync(main);
     });
 
+    [Theory]
+    [InlineData("session", typeof(InvalidOperationException))]
+    [InlineData("wrong topic", typeof(InvalidOperationException))]
+    [InlineData("deleted", typeof(RequestFailedException))]
+    public async Task SubscriptionListenerRevalidatesBeforeOpeningProcessor(string scenario, Type expected)
+    {
+        var broker = new Broker();
+        var catalog = new SubscriptionCatalog
+        {
+            Lookup = (topic, name) => scenario switch
+            {
+                "session" => Subscription(topic, name, requiresSession: true),
+                "wrong topic" => Subscription("other", name),
+                _ => throw new RequestFailedException(404, "Deleted")
+            }
+        };
+        await using var connection = new DesktopServiceBusConnection(broker, catalog);
+        await Assert.ThrowsAsync(expected, () => connection.CreateSubscriptionProcessorAsync("orders", "shared", default));
+        Assert.Equal(0, broker.LinksOpened);
+    }
+
     [Fact]
     public Task SubscriptionListenerSettlesOnlyTheSelectedLockedDeliveryOnItsOriginalConnection() => OnDesktopThread(async () =>
     {
@@ -567,6 +588,10 @@ public sealed class PilotQueueTests
         var wrong = new RecordingReceiver("orders/Subscriptions/shared");
         await Assert.ThrowsAsync<InvalidOperationException>(() => processor.DeliverAsync(wrong));
         Assert.Equal(0, wrong.Completions);
+        var expired = new RecordingReceiver("refunds/Subscriptions/shared", expired: true);
+        await processor.DeliverAsync(expired);
+        Assert.Equal(0, expired.Completions);
+        Assert.Empty(list.Items.Cast<object>());
         var first = new RecordingReceiver("refunds/Subscriptions/shared");
         var selected = new RecordingReceiver("refunds/Subscriptions/shared");
         var pending = processor.DeliverAsync(first);
@@ -1033,12 +1058,12 @@ public sealed class PilotQueueTests
         public override ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class RecordingReceiver(string path = "primary") : ServiceBusReceiver
+    private sealed class RecordingReceiver(string path = "primary", bool expired = false) : ServiceBusReceiver
     {
         public override string EntityPath => path;
         public override string FullyQualifiedNamespace => "pilot.servicebus.windows.net";
         internal readonly ServiceBusReceivedMessage Message = ServiceBusModelFactory.ServiceBusReceivedMessage(
-            body: BinaryData.FromString("already queued"), messageId: "received-id", lockedUntil: DateTimeOffset.UtcNow.AddMinutes(1), lockTokenGuid: Guid.NewGuid(),
+            body: BinaryData.FromString("already queued"), messageId: "received-id", lockedUntil: DateTimeOffset.UtcNow.AddMinutes(expired ? -1 : 1), lockTokenGuid: Guid.NewGuid(),
             properties: new Dictionary<string, object> { ["fixture-property"] = "not for the composer" });
         internal Func<Task> PeekGate;
         internal int Peeks;
