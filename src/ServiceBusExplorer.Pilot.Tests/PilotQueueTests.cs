@@ -304,8 +304,13 @@ public sealed class PilotQueueTests
         tree.SelectedNode = tree.Nodes[0].Nodes[0].Nodes["primary"];
         FindActions(main).DropDownItems[0].PerformClick();
         var queueComposer = Assert.IsType<MessageForm>(Assert.Single(main.OwnedForms));
+        Find<MessageBodyEditor>(queueComposer, "txtMessageText").Text = "fresh queue body";
         Find<Button>(queueComposer, "btnSubmit").PerformClick();
+        Assert.Equal(2, broker.LinksOpened);
         Assert.Equal("primary", broker.LastSenderQueue);
+        Assert.Equal("fresh queue body", broker.Sent.Body.ToString());
+        Assert.Equal(0, replacement.LinksOpened);
+        Assert.Null(replacement.Sent);
         Assert.Null(catalog.RequestedTopic);
         queueComposer.Close();
         await CloseAsync(main);
