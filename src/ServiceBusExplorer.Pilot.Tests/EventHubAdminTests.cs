@@ -107,6 +107,35 @@ public class EventHubAdminTests
         Assert.Equal($"HTTP {status}. {guidance}", await PilotEventHubAdministration.InspectAsync(http, Sas, "orders", default));
     }
 
+    [Theory]
+    [InlineData(true, "Event Hub inspection timed out. Check your connection and try again.")]
+    [InlineData(false, "Could not reach the Event Hub. Check the namespace, network and proxy settings before trying again.")]
+    public async Task TransportFailureReturnsFixedGuidanceWithoutRetry(bool timeout, string expected)
+    {
+        Exception failure = timeout
+            ? new TaskCanceledException("private timeout", new TimeoutException(Sas))
+            : new HttpRequestException("private network error " + Sas);
+        var fixture = new Fixture(failure: failure);
+        using var http = new HttpClient(fixture);
+        Assert.Equal(expected, await PilotEventHubAdministration.InspectAsync(http, Sas, "orders", default));
+        Assert.Equal(1, fixture.RequestCount);
+    }
+
+    [Fact]
+    public async Task InspectionPreservesCallerCancellation()
+    {
+        using var stop = new CancellationTokenSource();
+        var fixture = new Fixture(failure: new TaskCanceledException("private cancellation"));
+        using var http = new HttpClient(fixture);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            PilotEventHubAdministration.InspectAsync(http, Sas, "orders", default));
+        stop.Cancel();
+        var cancelled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            PilotEventHubAdministration.InspectAsync(http, Sas, "orders", stop.Token));
+        Assert.Equal(stop.Token, cancelled.CancellationToken);
+        Assert.Equal(1, fixture.RequestCount);
+    }
+
     private const string Entry = "<entry xmlns='http://www.w3.org/2005/Atom'><title>orders</title><content>";
     private const string Description = "<EventHubDescription xmlns='http://schemas.microsoft.com/netservices/2010/10/servicebus/connect'>";
     private const string Partitions = "<PartitionCount>2</PartitionCount>";
@@ -148,7 +177,7 @@ public class EventHubAdminTests
     private const string ActiveHub = Entry + Description + Partitions + "<Status>Active</Status>" + End;
 
     internal sealed class Fixture(HttpStatusCode status = HttpStatusCode.OK, string body = ActiveHub,
-        string expectedHub = "orders", string expectedSignature = null) : HttpMessageHandler
+        string expectedHub = "orders", string expectedSignature = null, Exception failure = null) : HttpMessageHandler
     {
         internal int RequestCount { get; private set; }
 
@@ -178,6 +207,7 @@ public class EventHubAdminTests
                 var digest = HMACSHA256.HashData(Encoding.UTF8.GetBytes(TestKey), bytes);
                 Assert.Equal("sig=" + WebUtility.UrlEncode(Convert.ToBase64String(digest)), fields[1]);
             }
+            if (failure != null) return Task.FromException<HttpResponseMessage>(failure);
             return Task.FromResult(new HttpResponseMessage(status)
             {
                 ReasonPhrase = "private reason",

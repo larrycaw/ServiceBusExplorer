@@ -516,11 +516,14 @@ public sealed class PilotQueueTests
     }
 
     [Theory]
-    [InlineData(":5671", 1)]
-    [InlineData(":15671", 0)]
-    public Task InspectEventHubMenuUsesOnlyTheHttpsManagementTarget(string port, int expectedRequests) => OnDesktopThread(async () =>
+    [InlineData(":5671", 1, false, "sample-ns.servicebus.windows.net/orders: 2 partitions; status Active.")]
+    [InlineData(":15671", 0, false, "Invalid Event Hub input. Enter a public namespace SAS key connection string and a single Event Hub name.")]
+    [InlineData("", 1, true, "Event Hub inspection timed out. Check your connection and try again.")]
+    public Task InspectEventHubMenuUsesOnlyTheHttpsManagementTarget(string port, int expectedRequests, bool timeoutRequest,
+        string expected) => OnDesktopThread(async () =>
     {
-        var fixture = new EventHubAdminTests.Fixture();
+        var fixture = new EventHubAdminTests.Fixture(failure: timeoutRequest
+            ? new TaskCanceledException("private timeout", new TimeoutException("private details")) : null);
         using var main = new MainForm(null, () => fixture);
         main.Show();
         var command = FileMenu(main).DropDownItems.Cast<ToolStripItem>().Single(item => item.Text == "Inspect Event Hub (SAS)");
@@ -537,8 +540,6 @@ public sealed class PilotQueueTests
         while (!command.Enabled) await Task.Delay(10, timeout.Token);
         Assert.True(submitted.IsDisposed);
         Assert.Equal(expectedRequests, fixture.RequestCount);
-        var expected = expectedRequests == 1 ? "sample-ns.servicebus.windows.net/orders: 2 partitions; status Active."
-            : "Invalid Event Hub input. Enter a public namespace SAS key connection string and a single Event Hub name.";
         Assert.Equal(expected, Find<ListBox>(main, "lstLog").Items.Cast<string>().Last());
         await CloseAsync(main);
     });

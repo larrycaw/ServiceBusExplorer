@@ -41,6 +41,7 @@ namespace ServiceBusExplorer.Helpers
         internal static async Task<string> InspectAsync(HttpClient http, string connectionString, string hub, CancellationToken token,
             TimeProvider clock = null)
         {
+            token.ThrowIfCancellationRequested();
             Uri target;
             try { target = HubUri(connectionString, hub); }
             catch (Exception ex) when (ex is ArgumentException or FormatException)
@@ -49,9 +50,21 @@ namespace ServiceBusExplorer.Helpers
             }
             using var request = new HttpRequestMessage(HttpMethod.Get, new UriBuilder(target) { Query = "api-version=2014-01" }.Uri);
             request.Headers.Authorization = CreateAuthorization(connectionString, target, clock ?? TimeProvider.System);
-            using var response = await http.SendAsync(request, token).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode) return HttpGuidance(response.StatusCode);
-            return DescribeHub(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false), target.Host, hub);
+            try
+            {
+                using var response = await http.SendAsync(request, token).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode) return HttpGuidance(response.StatusCode);
+                return DescribeHub(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false), target.Host, hub);
+            }
+            catch (OperationCanceledException ex) when (!token.IsCancellationRequested && ex.InnerException is TimeoutException)
+            {
+                return "Event Hub inspection timed out. Check your connection and try again.";
+            }
+            catch (HttpRequestException)
+            {
+                token.ThrowIfCancellationRequested();
+                return "Could not reach the Event Hub. Check the namespace, network and proxy settings before trying again.";
+            }
         }
 
         private static AuthenticationHeaderValue CreateAuthorization(string connectionString, Uri target, TimeProvider clock)
