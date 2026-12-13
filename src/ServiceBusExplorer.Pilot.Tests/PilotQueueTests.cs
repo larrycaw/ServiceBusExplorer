@@ -12,6 +12,7 @@ using Azure.Messaging.ServiceBus.Administration;
 using ServiceBusExplorer.Controls;
 using ServiceBusExplorer.Forms;
 using ServiceBusExplorer.Helpers;
+using ServiceBusExplorer.UIHelpers;
 using ServiceBusExplorer.UIHelpers.Theming;
 using Xunit;
 
@@ -39,10 +40,18 @@ public sealed class PilotQueueTests
             // WinForms ignores ForeColor for disabled flat buttons. Check the actual caption.
             using var bitmap = new System.Drawing.Bitmap(ok.Width, ok.Height);
             ok.DrawToBitmap(bitmap, ok.ClientRectangle);
-            var caption = from x in Enumerable.Range(ok.Width / 4, ok.Width / 2)
-                          from y in Enumerable.Range(2, ok.Height - 4)
-                          select bitmap.GetPixel(x, y);
-            Assert.Contains(caption, pixel => pixel.GetBrightness() > 0.5f);
+            // Compare the same pixels with the caption removed. A bright fill or border
+            // is identical in both renders and cannot satisfy the contrast check.
+            using var blank = new System.Drawing.Bitmap(ok.Width, ok.Height);
+            var caption = ok.Text;
+            ok.Text = string.Empty;
+            ok.DrawToBitmap(blank, ok.ClientRectangle);
+            ok.Text = caption;
+            var readable = from x in Enumerable.Range(ok.Width / 4, ok.Width / 2)
+                           from y in Enumerable.Range(2, ok.Height - 4)
+                           where ColorContrast.Ratio(bitmap.GetPixel(x, y), blank.GetPixel(x, y)) >= 4.5
+                           select (x, y);
+            Assert.True(readable.Count() >= 6, "Expected several contrasting strokes in the disabled OK caption.");
             Find<TextBox>(dialog, "txtPublic Azure namespace name").Text = "sample-ns";
             Assert.True(ok.Enabled);
         }
@@ -1132,6 +1141,46 @@ public sealed class PilotQueueTests
         tree.SelectedNode = tree.Nodes[0].Nodes[0].Nodes["primary"];
         Assert.True(FindActions(main).Enabled);
         await CloseAsync(main);
+    });
+
+    [Fact]
+    public Task EntraMenuReportsPresentationFailureAndKeepsTheInstalledConnection() => OnDesktopThread(async () =>
+    {
+        var previous = new Broker();
+        var current = new Broker("sample-ns.servicebus.windows.net");
+        using var main = new MainForm(null, (_, _) => new DesktopServiceBusConnection(current, new QueueCatalog()),
+            TimeSpan.FromMinutes(3));
+        main.Show();
+        await ConnectAsync(main, previous);
+        var tree = Find<TreeView>(main, "serviceBusTreeView");
+        tree.SelectedNode = tree.Nodes[0].Nodes[0].Nodes["primary"];
+        main.TextChanged += FailTitleUpdate;
+        void FailTitleUpdate(object sender, EventArgs args)
+        {
+            if (!main.Text.StartsWith(current.FullyQualifiedNamespace, StringComparison.Ordinal)) return;
+            main.TextChanged -= FailTitleUpdate;
+            throw new InvalidOperationException("private presentation details");
+        }
+
+        SubmitEntraDialog(main, "System browser", "");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!previous.Disposed) await Task.Delay(10, timeout.Token);
+        Assert.False(current.Disposed);
+        var messages = Find<ListBox>(main, "lstLog").Items.Cast<string>().ToArray();
+        Assert.Equal("Connected, but the namespace view could not be updated. Refresh to reload the view.", messages.Last());
+        Assert.DoesNotContain(messages, message => message.Contains("Connection failed") || message.Contains("private"));
+
+        Assert.Empty(tree.Nodes.Cast<TreeNode>());
+        Assert.False(FindActions(main).Enabled);
+        await Find<DashboardControl>(main, "dashboardControl").OnRefreshRequested();
+        Assert.Equal(current.FullyQualifiedNamespace, tree.Nodes[0].Text);
+        tree.SelectedNode = tree.Nodes[0].Nodes[0].Nodes["primary"];
+        await main.PeekMessageAsync();
+        Assert.Equal(1, current.Receiver.Peeks);
+        Assert.Equal(0, previous.Receiver.Peeks);
+        await CloseAsync(Assert.Single(main.OwnedForms));
+        await CloseAsync(main);
+        Assert.True(current.Disposed);
     });
 
     [Fact]

@@ -265,6 +265,7 @@ namespace ServiceBusExplorer.Forms
             Func<DesktopServiceBusConnection, CancellationToken, Task<IReadOnlyList<string>>> discoverQueues, SignInMethod method)
         {
             DesktopServiceBusConnection release = null;
+            var installed = false;
             Task[] readsToDrain = Array.Empty<Task>();
             try
             {
@@ -272,13 +273,26 @@ namespace ServiceBusExplorer.Forms
                 var names = await discoverQueues(candidate, lifetime.Token);
                 // Discovery yields the UI thread. A peek, editor or listener can open on the old connection.
                 if (closing || HasOpenConnectionWindows()) return;
-                release = connection;
                 readsToDrain = pendingConnectionReads.ToArray();
+                release = connection;
                 connection = candidate;
+                installed = true;
                 serviceBusTreeView.SelectedNode = null;
                 dashboardControl.ShowQueues(Array.Empty<Azure.Messaging.ServiceBus.Administration.QueueRuntimeProperties>(), filterTreeViewTextBox.Text);
                 ShowEntityTree(names);
                 await RefreshDashboardAsync();
+            }
+            catch (Exception) when (installed)
+            {
+                if (closing) return;
+                // The new connection owns subsequent refreshes. Do not leave targets from
+                // the old namespace usable if presentation stopped partway through.
+                topics = null;
+                queues.Clear();
+                queueGroup = null;
+                serviceBusTreeView.Nodes.Clear();
+                UpdateSelection();
+                WriteToLog("Connected, but the namespace view could not be updated. Refresh to reload the view.");
             }
             catch (Exception ex)
             {
