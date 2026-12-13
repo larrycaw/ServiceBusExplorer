@@ -12,7 +12,7 @@ namespace ServiceBusExplorer.Helpers
 {
     internal static class DesktopEntraConnection
     {
-        // Only these application-authored validation messages may be shown verbatim.
+        // These application-authored validation messages are safe to show before connection creation.
         internal sealed class InputException(string guidance) : ArgumentException(guidance) { }
 
         internal static string NamespaceHost(string name)

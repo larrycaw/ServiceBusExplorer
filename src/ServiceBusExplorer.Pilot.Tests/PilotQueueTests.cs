@@ -124,13 +124,13 @@ public sealed class PilotQueueTests
     });
 
     [Fact]
-    public Task EntraMenuShowsInputGuidanceAndRedactsFactoryArguments() => OnDesktopThread(async () =>
+    public Task EntraMenuPreservesFactoryArgumentGuidanceAndValidatesTenantBeforeFactory() => OnDesktopThread(async () =>
     {
         var attempts = 0;
         using var main = new MainForm(null, (_, _) =>
         {
             attempts++;
-            throw new ArgumentException("private factory details");
+            throw new ArgumentException("The Service Bus client could not be configured.");
         }, TimeSpan.FromMinutes(3));
         main.Show();
         var log = Find<ListBox>(main, "lstLog");
@@ -140,8 +140,7 @@ public sealed class PilotQueueTests
 
         SubmitEntraDialog(main, "System browser", "");
         Assert.Equal(1, attempts);
-        Assert.Equal("Connection failed (ArgumentException).", log.Items.Cast<string>().Last());
-        Assert.DoesNotContain(log.Items.Cast<string>(), message => message.Contains("private"));
+        Assert.Equal("The Service Bus client could not be configured.", log.Items.Cast<string>().Last());
         await CloseAsync(main);
     });
 

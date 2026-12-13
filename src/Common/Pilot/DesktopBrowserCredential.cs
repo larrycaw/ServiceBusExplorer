@@ -33,8 +33,12 @@ namespace ServiceBusExplorer.Helpers
             this.signIn = signIn ?? ((request, token) => request.ExecuteAsync(token));
         }
 
-        public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken) =>
-            GetTokenAsync(requestContext, cancellationToken).AsTask().GetAwaiter().GetResult();
+        public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // The pilot uses async SDK operations; a system-browser sign-in cannot safely block the UI thread.
+            throw new AuthenticationFailedException("Microsoft Entra sign-in requires asynchronous Service Bus operations.");
+        }
 
         public override async ValueTask<AccessToken> GetTokenAsync(TokenRequestContext requestContext, CancellationToken cancellationToken)
         {

@@ -29,6 +29,24 @@ public sealed class DesktopBrowserCredentialTests
     private static readonly TokenRequestContext Discovery = new([Scope], isCaeEnabled: true);
     private static readonly TokenRequestContext Messaging = new([Scope]);
 
+    [Fact]
+    public async Task SynchronousTokenRequestFailsFastInsteadOfOpeningTheBrowser()
+    {
+        using var entra = new OfflineEntra();
+        var credential = entra.Connect(Tenant);
+        entra.WaitForLogin = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task;
+        using var cancellation = new CancellationTokenSource();
+
+        var request = Task.Run(() => Record.Exception(() => credential.GetToken(Discovery, cancellation.Token)));
+        var completed = await Task.WhenAny(request, Task.Delay(TimeSpan.FromSeconds(1)));
+        if (completed != request) cancellation.Cancel();
+        var error = await request.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.Equal("Microsoft Entra sign-in requires asynchronous Service Bus operations.",
+            Assert.IsType<AuthenticationFailedException>(error).Message);
+        Assert.Empty(entra.BrowserRequests);
+    }
+
     [Theory]
     [InlineData("", "organizations", SelectedOrganization)]
     [InlineData(Tenant, Tenant, Tenant)]

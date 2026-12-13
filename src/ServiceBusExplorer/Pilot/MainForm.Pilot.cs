@@ -325,6 +325,8 @@ namespace ServiceBusExplorer.Forms
             }
             else
             {
+                if (error is ArgumentException argument && !string.IsNullOrWhiteSpace(argument.Message))
+                    return argument.Message;
                 var guidance = EntraFailureMessage(method, error);
                 if (guidance != null) return guidance;
             }
