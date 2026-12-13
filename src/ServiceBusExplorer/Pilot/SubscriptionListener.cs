@@ -73,8 +73,22 @@ namespace ServiceBusExplorer.Controls
             }
             catch (Exception ex)
             {
-                if (processor != null) await processor.DisposeAsync();
-                processor = null;
+                try
+                {
+                    if (processor != null) await processor.DisposeAsync();
+                    processor = null;
+                }
+                catch (Exception cleanupError)
+                {
+                    // The processor may still own a receiver. Keep it for shutdown and reject further deliveries.
+                    lifetime.Cancel();
+                    complete.Enabled = false;
+                    status.Text = "Close this listener to retry cleanup.";
+                    outcomes.AppendText($"Start failed: {ex.Message}{Environment.NewLine}Cleanup failed: {cleanupError.Message}{Environment.NewLine}");
+                    try { await processor.StopProcessingAsync(); }
+                    catch (Exception stopError) { outcomes.AppendText($"Stop failed: {stopError.Message}{Environment.NewLine}"); }
+                    return;
+                }
                 if (!lifetime.IsCancellationRequested)
                 {
                     status.Text = ex.Message;

@@ -630,6 +630,54 @@ public sealed class PilotQueueTests
     });
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task FailedListenerStartRetriesOnlyAfterSuccessfulCleanup(bool cleanupFails) => OnDesktopThread(async () =>
+    {
+        var failed = new RecordingProcessor
+        {
+            Startup = Task.FromException(new InvalidOperationException("startup error")),
+            FailNextClose = cleanupFails
+        };
+        var broker = new Broker { NextSubscriptionProcessor = failed };
+        await using var connection = new DesktopServiceBusConnection(broker, new SubscriptionCatalog());
+        using var window = new Form();
+        var listener = new SubscriptionListener(connection, "orders", "shared");
+        window.Controls.Add(listener);
+        window.Show();
+        var start = Find<Button>(window, "start");
+        start.PerformClick();
+        if (cleanupFails)
+        {
+            Assert.False(start.Enabled);
+            var outcomes = Find<TextBox>(window, "outcomes").Text;
+            Assert.Contains("startup error", outcomes);
+            Assert.Contains("cleanup error", outcomes);
+            Assert.Equal(1, failed.Stops);
+            Assert.False(failed.Closed);
+            var late = new RecordingReceiver("orders/Subscriptions/shared");
+            await failed.DeliverAsync(late);
+            Assert.Empty(Find<ListBox>(window, "deliveries").Items.Cast<object>());
+            Assert.Equal(0, late.Completions);
+            start.PerformClick();
+            Assert.Equal(1, broker.LinksOpened);
+        }
+        else
+        {
+            Assert.True(failed.Closed);
+            Assert.True(start.Enabled);
+            Assert.Contains("startup error", Assert.Single(listener.Controls.OfType<Label>()).Text);
+            start.PerformClick();
+            Assert.Equal(2, broker.LinksOpened);
+            Assert.NotSame(failed, broker.Processor);
+        }
+        await listener.ShutdownAsync();
+        Assert.True(failed.Closed);
+        Assert.True(broker.Processor.Closed);
+        Assert.False(start.Enabled);
+    });
+
+    [Theory]
     [InlineData("unselected")]
     [InlineData("validation")]
     [InlineData("settlement")]
@@ -1117,12 +1165,16 @@ public sealed class PilotQueueTests
             });
         }
 
+        internal RecordingProcessor NextSubscriptionProcessor;
+
         public override ServiceBusProcessor CreateProcessor(string topicName, string subscriptionName, ServiceBusProcessorOptions options = default)
         {
             LinksOpened++;
             ProcessorSubscription = (topicName, subscriptionName);
             ProcessorOptions = options;
-            return Processor = new RecordingProcessor();
+            Processor = NextSubscriptionProcessor ?? new RecordingProcessor();
+            NextSubscriptionProcessor = null;
+            return Processor;
         }
 
         public override ServiceBusProcessor CreateProcessor(string queueName, ServiceBusProcessorOptions options = default)
@@ -1198,7 +1250,9 @@ public sealed class PilotQueueTests
                 ServiceBusModelFactory.ServiceBusReceivedMessage(body: BinaryData.FromString("body"),
                     messageId: messageId, lockTokenGuid: Guid.NewGuid()), receiver, default));
 
-        public override Task StartProcessingAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        internal Task Startup = Task.CompletedTask;
+        internal bool FailNextClose;
+        public override Task StartProcessingAsync(CancellationToken cancellationToken = default) => Startup;
         internal Task Drain = Task.CompletedTask;
         internal int Stops;
         public override Task StopProcessingAsync(CancellationToken cancellationToken = default)
@@ -1209,6 +1263,11 @@ public sealed class PilotQueueTests
         internal bool Closed;
         public override Task CloseAsync(CancellationToken cancellationToken = default)
         {
+            if (FailNextClose)
+            {
+                FailNextClose = false;
+                return Task.FromException(new InvalidOperationException("cleanup error"));
+            }
             Closed = true;
             return Task.CompletedTask;
         }
