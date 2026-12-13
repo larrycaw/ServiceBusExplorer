@@ -277,7 +277,12 @@ public sealed class PilotQueueTests
         compose.PerformClick();
         Assert.Empty(main.OwnedForms);
 
-        menu.Show(tree, topic.Bounds.Location);
+        tree.SelectedNode = orders;
+        var location = topic.Bounds.Location;
+        typeof(TreeView).GetMethod("OnNodeMouseClick", BindingFlags.Instance | BindingFlags.NonPublic)
+            .Invoke(tree, new object[] { new TreeNodeMouseClickEventArgs(topic, MouseButtons.Right, 1, location.X, location.Y) });
+        Assert.Same(topic, tree.SelectedNode);
+        menu.Show(tree, location);
         compose.PerformClick();
         var composer = Assert.IsType<MessageForm>(Assert.Single(main.OwnedForms));
         Assert.Equal("Compose message for topic primary", composer.Text);
