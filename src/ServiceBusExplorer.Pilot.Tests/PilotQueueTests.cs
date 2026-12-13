@@ -615,6 +615,7 @@ public sealed class PilotQueueTests
         Assert.Equal(0, first.Completions);
 
         var closing = processor.DeliverAsync(first);
+        processor.Drain = closing;
         await list.InvokeAsync(() => { });
         Assert.Single(list.Items.Cast<object>());
         await CloseAsync(window);
@@ -1104,7 +1105,8 @@ public sealed class PilotQueueTests
                     messageId: messageId, lockTokenGuid: Guid.NewGuid()), receiver, default));
 
         public override Task StartProcessingAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public override Task StopProcessingAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        internal Task Drain = Task.CompletedTask;
+        public override Task StopProcessingAsync(CancellationToken cancellationToken = default) => Drain;
         internal bool Closed;
         public override Task CloseAsync(CancellationToken cancellationToken = default)
         {
