@@ -160,6 +160,8 @@ namespace ServiceBusExplorer.Tests.Helpers
             var sdk = new FakeAdministrationClient();
             var xml = "<Entities xmlns='http://schemas.microsoft.com/servicebusexplorer'><Topics><Topic><Path>events</Path><Subscriptions><Subscription><TopicPath>events</TopicPath><Name>sub</Name><Rules><Rule><Name>filter</Name><Filter><" + filter + "><Properties><Property>key:typed-value</Property></Properties></" + filter + "></Filter><Action><SqlRuleAction/></Action></Rule></Rules></Subscription></Subscriptions></Topic></Topics></Entities>";
             ((Action)(() => NewHelper(sdk).ImportEntities(xml))).Should().Throw<NotSupportedException>().WithMessage("*XML rule shape*No entities were changed*");
+            sdk.CreatedTopic.Should().BeNull();
+            sdk.CreatedSubscription.Should().BeNull();
             sdk.CreatedRule.Should().BeNull();
         }
 
