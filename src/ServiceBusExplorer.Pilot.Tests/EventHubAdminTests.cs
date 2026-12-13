@@ -1,6 +1,8 @@
 using System;
 using System.Net;
 using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using ServiceBusExplorer.Helpers;
@@ -11,8 +13,23 @@ namespace ServiceBusExplorer.Pilot.Tests;
 public class EventHubAdminTests
 {
     private const string Endpoint = "sb://sample-ns.servicebus.windows.net";
-    private const string Key = ";SharedAccessKeyName=owner;SharedAccessKey=test";
-    private const string Sas = "Endpoint=" + Endpoint + "/" + Key;
+    internal static readonly string TestKey = Convert.ToBase64String("event hubs synthetic test key 00"u8);
+    private static readonly string Key = ";SharedAccessKeyName=owner;SharedAccessKey=" + TestKey;
+    private static readonly string Sas = "Endpoint=" + Endpoint + "/" + Key;
+
+    private sealed class FixedClock : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.FromUnixTimeSeconds(1699999700);
+    }
+
+    [Fact]
+    public async Task SignsTheEscapedHubWithKeyTextAndFiveMinuteExpiry()
+    {
+        var fixture = new Fixture(checkKnownAnswer: true);
+        using var http = new HttpClient(fixture);
+        await PilotEventHubAdministration.InspectAsync(http, Sas, "orders", default, new FixedClock());
+        Assert.Equal(1, fixture.RequestCount);
+    }
 
     [Theory]
     [InlineData("../outside")]
@@ -126,7 +143,8 @@ public class EventHubAdminTests
     }
 
     internal sealed class Fixture(HttpStatusCode status = HttpStatusCode.OK,
-        string body = Entry + Description + Partitions + "<Status>Active</Status>" + End) : HttpMessageHandler
+        string body = Entry + Description + Partitions + "<Status>Active</Status>" + End,
+        bool checkKnownAnswer = false) : HttpMessageHandler
     {
         internal int RequestCount { get; private set; }
 
@@ -137,9 +155,25 @@ public class EventHubAdminTests
             Assert.Equal(443, request.RequestUri.Port);
             Assert.Equal("https://sample-ns.servicebus.windows.net/orders?api-version=2014-01", request.RequestUri.AbsoluteUri);
             Assert.Equal("SharedAccessSignature", request.Headers.Authorization.Scheme);
-            Assert.StartsWith("sr=" + Uri.EscapeDataString("https://sample-ns.servicebus.windows.net/orders") + "&sig=",
-                request.Headers.Authorization.Parameter);
-            Assert.Contains("skn=owner", request.Headers.Authorization.Parameter);
+            const string resource = "https%3A%2F%2Fsample-ns.servicebus.windows.net%2Forders";
+            var fields = request.Headers.Authorization.Parameter.Split('&');
+            Assert.Equal(4, fields.Length);
+            Assert.Equal("sr=" + resource, fields[0]);
+            Assert.Matches(@"^se=[0-9]+$", fields[2]);
+            Assert.Equal("skn=owner", fields[3]);
+            if (checkKnownAnswer)
+            {
+                // Independent test vector verified against Azure.Messaging.EventHubs 5.12.2.
+                Assert.Equal("se=1700000000", fields[2]);
+                Assert.Equal("sig=fG%2Bnh66i7%2FrM0l93WREM3EfJk%2Fc%2FsQDkRus3vMXuKFY%3D", fields[1]);
+            }
+            else
+            {
+                // The menu uses the real clock. Check the signature against the transmitted expiry.
+                var bytes = Encoding.UTF8.GetBytes(resource + "\n" + fields[2][3..]);
+                var digest = HMACSHA256.HashData(Encoding.UTF8.GetBytes(TestKey), bytes);
+                Assert.Equal("sig=" + WebUtility.UrlEncode(Convert.ToBase64String(digest)), fields[1]);
+            }
             return Task.FromResult(new HttpResponseMessage(status)
             {
                 ReasonPhrase = "private reason",

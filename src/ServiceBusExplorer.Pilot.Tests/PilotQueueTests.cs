@@ -528,7 +528,7 @@ public sealed class PilotQueueTests
         {
             var input = Find<TextBox>(dialog, "txtNamespace SAS key connection string");
             Assert.True(input.UseSystemPasswordChar);
-            input.Text = $"Endpoint=sb://sample-ns.servicebus.windows.net{port}/;SharedAccessKeyName=owner;SharedAccessKey=test";
+            input.Text = $"Endpoint=sb://sample-ns.servicebus.windows.net{port}/;SharedAccessKeyName=owner;SharedAccessKey={EventHubAdminTests.TestKey}";
             Find<TextBox>(dialog, "txtEvent Hub name").Text = "orders";
         });
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));

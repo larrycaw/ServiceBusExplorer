@@ -38,7 +38,8 @@ namespace ServiceBusExplorer.Helpers
             return new UriBuilder("https", endpoint.Host) { Path = hub }.Uri;
         }
 
-        internal static async Task<string> InspectAsync(HttpClient http, string connectionString, string hub, CancellationToken token)
+        internal static async Task<string> InspectAsync(HttpClient http, string connectionString, string hub, CancellationToken token,
+            TimeProvider clock = null)
         {
             Uri target;
             try { target = HubUri(connectionString, hub); }
@@ -47,17 +48,18 @@ namespace ServiceBusExplorer.Helpers
                 return "Invalid Event Hub input. Enter a public namespace SAS key connection string and a single Event Hub name.";
             }
             using var request = new HttpRequestMessage(HttpMethod.Get, new UriBuilder(target) { Query = "api-version=2014-01" }.Uri);
-            request.Headers.Authorization = CreateAuthorization(connectionString, target);
+            request.Headers.Authorization = CreateAuthorization(connectionString, target, clock ?? TimeProvider.System);
             using var response = await http.SendAsync(request, token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode) return HttpGuidance(response.StatusCode);
             return DescribeHub(await response.Content.ReadAsStringAsync(token).ConfigureAwait(false), target.Host, hub);
         }
 
-        private static AuthenticationHeaderValue CreateAuthorization(string connectionString, Uri target)
+        private static AuthenticationHeaderValue CreateAuthorization(string connectionString, Uri target, TimeProvider clock)
         {
             var settings = ServiceBusConnectionStringProperties.Parse(connectionString);
             var resource = Uri.EscapeDataString(target.AbsoluteUri);
-            var expiry = DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+            var expiry = clock.GetUtcNow().AddMinutes(5).ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
+            // Event Hubs signs with the UTF-8 key text, even when it looks like Base64.
             using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(settings.SharedAccessKey));
             var signature = Convert.ToBase64String(hmac.ComputeHash(Encoding.UTF8.GetBytes(resource + "\n" + expiry)));
             return new AuthenticationHeaderValue("SharedAccessSignature",
