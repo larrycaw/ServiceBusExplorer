@@ -12,6 +12,7 @@ using Azure.Messaging.ServiceBus.Administration;
 using ServiceBusExplorer.Controls;
 using ServiceBusExplorer.Forms;
 using ServiceBusExplorer.Helpers;
+using ServiceBusExplorer.UIHelpers.Theming;
 using Xunit;
 
 namespace ServiceBusExplorer.Pilot.Tests;
@@ -20,6 +21,38 @@ public sealed class PilotQueueTests
 {
     private const string NamespaceSas =
         "Endpoint=sb://pilot.servicebus.windows.net/;SharedAccessKeyName=offline;SharedAccessKey=b2ZmbGluZQ==";
+
+    [Fact]
+    public Task EntraDialogKeepsDisabledOkReadableInDarkMode() => OnDesktopThread(() =>
+    {
+        var previous = ThemeManager.Mode;
+        var contrast = ThemeManager.HighContrastProvider;
+        try
+        {
+            ThemeManager.HighContrastProvider = () => false;
+            ThemeManager.SetThemeMode(Enums.ThemeMode.Dark);
+            using var dialog = new ParameterForm("Connect with Microsoft Entra",
+                ["Public Azure namespace name", "Tenant ID (optional)"], ["", ""], [false, true]);
+            dialog.Show();
+            var ok = Find<Button>(dialog, "btnOk");
+            Assert.False(ok.Enabled);
+            // WinForms ignores ForeColor for disabled flat buttons. Check the actual caption.
+            using var bitmap = new System.Drawing.Bitmap(ok.Width, ok.Height);
+            ok.DrawToBitmap(bitmap, ok.ClientRectangle);
+            var caption = from x in Enumerable.Range(ok.Width / 4, ok.Width / 2)
+                          from y in Enumerable.Range(2, ok.Height - 4)
+                          select bitmap.GetPixel(x, y);
+            Assert.Contains(caption, pixel => pixel.GetBrightness() > 0.5f);
+            Find<TextBox>(dialog, "txtPublic Azure namespace name").Text = "sample-ns";
+            Assert.True(ok.Enabled);
+        }
+        finally
+        {
+            ThemeManager.HighContrastProvider = contrast;
+            ThemeManager.SetThemeMode(previous);
+        }
+        return Task.CompletedTask;
+    });
 
     [Theory]
     [InlineData("System browser", "", false)]

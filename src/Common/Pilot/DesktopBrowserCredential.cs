@@ -81,10 +81,23 @@ namespace ServiceBusExplorer.Helpers
             {
                 try
                 {
-                    return await client.AcquireTokenSilent(context.Scopes, account)
-                        .WithCachePartitionKey("mode", partition)
-                        .WithClaims(claims)
-                        .ExecuteAsync(token).ConfigureAwait(false);
+                    var silent = client.AcquireTokenSilent(context.Scopes, account)
+                        .WithCachePartitionKey("mode", partition);
+                    // WithClaims bypasses the access-token cache. Only a service challenge
+                    // requires that. Advertise CP1 on ordinary refreshes after the cache lookup.
+                    if (!string.IsNullOrEmpty(context.Claims))
+                    {
+                        silent.WithClaims(claims);
+                    }
+                    else if (context.IsCaeEnabled)
+                    {
+                        silent.OnBeforeTokenRequest(data =>
+                        {
+                            data.BodyParameters["claims"] = claims;
+                            return Task.CompletedTask;
+                        });
+                    }
+                    return await silent.ExecuteAsync(token).ConfigureAwait(false);
                 }
                 catch (MsalUiRequiredException ex)
                 {

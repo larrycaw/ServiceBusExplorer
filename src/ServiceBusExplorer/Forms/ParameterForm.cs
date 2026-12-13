@@ -26,6 +26,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
+using ServiceBusExplorer.UIHelpers.Theming;
 
 #endregion
 
@@ -42,6 +43,7 @@ namespace ServiceBusExplorer.Forms
         public ParameterForm(string title, IList<string> parameterNameList, IList<string> parameterValueList, IList<bool> canBeNullList = null)
         {
             InitializeComponent();
+            btnOk.Paint += PaintDisabledOk;
             if (!string.IsNullOrWhiteSpace(title))
             {
                 Text = title;
@@ -121,6 +123,19 @@ namespace ServiceBusExplorer.Forms
         #endregion
 
         #region Event Handlers
+        private void PaintDisabledOk(object sender, PaintEventArgs e)
+        {
+            if (btnOk.Enabled || !ThemeManager.IsDark) return;
+
+            // WinForms draws disabled flat-button captions with a system color even on dark surfaces.
+            var border = btnOk.FlatAppearance.BorderSize;
+            var content = Rectangle.Inflate(btnOk.ClientRectangle, -border, -border);
+            using var background = new SolidBrush(btnOk.BackColor);
+            e.Graphics.FillRectangle(background, content);
+            TextRenderer.DrawText(e.Graphics, btnOk.Text, btnOk.Font, content, ThemeManager.Palette.MutedText,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        }
+
         private void btnOk_Click(object sender, EventArgs e)
         {
             DialogResult = DialogResult.OK;

@@ -37,6 +37,7 @@ public sealed class DesktopBrowserCredentialTests
         var credential = entra.Connect(tenant);
 
         var discovery = await credential.GetTokenAsync(Discovery, default);
+        Assert.Equal(discovery.Token, (await credential.GetTokenAsync(Discovery, default)).Token);
         var peek = await credential.GetTokenAsync(Messaging, default);
         var next = await credential.GetTokenAsync(Messaging, default);
 
@@ -58,6 +59,22 @@ public sealed class DesktopBrowserCredentialTests
                 Assert.Equal("refresh_token", second["grant_type"]);
                 Assert.Null(second["claims"]);
             });
+    }
+
+    [Fact]
+    public async Task DiscoveryAfterMessagingAdvertisesCaeOnRefreshAndReusesTheToken()
+    {
+        using var entra = new OfflineEntra();
+        var credential = entra.Connect(Tenant);
+        var messaging = await credential.GetTokenAsync(Messaging, default);
+        var discovery = await credential.GetTokenAsync(Discovery, default);
+
+        Assert.NotEqual(messaging.Token, discovery.Token);
+        Assert.Equal(discovery.Token, (await credential.GetTokenAsync(Discovery, default)).Token);
+        Assert.Single(entra.BrowserRequests);
+        Assert.Equal(2, entra.TokenRequests.Count);
+        Assert.Equal("refresh_token", entra.TokenRequests.Last()["grant_type"]);
+        AssertCae(entra.TokenRequests.Last());
     }
 
     [Fact]
