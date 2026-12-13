@@ -214,6 +214,7 @@ namespace ServiceBusExplorer.Forms
 
         private async Task ConnectEntraAsync(bool useBroker)
         {
+            if (!CanStartConnectionChange()) return;
             using var prompt = new ParameterForm("Connect with Microsoft Entra", new[] { "Public Azure namespace name", "Tenant ID (optional)" },
                 new[] { "", "" }, new[] { false, true });
             if (prompt.ShowDialog(this) != DialogResult.OK) return;
@@ -238,16 +239,19 @@ namespace ServiceBusExplorer.Forms
             Func<DesktopServiceBusConnection, CancellationToken, Task<IReadOnlyList<string>>> discoverQueues,
             SignInMethod method = SignInMethod.NamespaceSas)
         {
-            if (closing)
-                return Task.CompletedTask;
+            if (!CanStartConnectionChange()) return Task.CompletedTask;
+            return pendingConnectionChange = SwitchConnectionAsync(createConnection, discoverQueues, method);
+        }
+
+        private bool CanStartConnectionChange()
+        {
+            if (closing) return false;
             if (!pendingConnectionChange.IsCompleted)
             {
                 WriteToLog("A connection change is already in progress. Wait for it to finish before connecting again.");
-                return Task.CompletedTask;
+                return false;
             }
-            if (HasOpenConnectionWindows())
-                return Task.CompletedTask;
-            return pendingConnectionChange = SwitchConnectionAsync(createConnection, discoverQueues, method);
+            return !HasOpenConnectionWindows();
         }
 
         private bool HasOpenConnectionWindows()
@@ -276,37 +280,9 @@ namespace ServiceBusExplorer.Forms
                 ShowEntityTree(names);
                 await RefreshDashboardAsync();
             }
-            catch (ArgumentException)
-            {
-                if (!closing) WriteToLog("Enter a namespace SAS connection string with a shared access key name and key.");
-            }
-            catch (FormatException)
-            {
-                if (!closing) WriteToLog("Enter a valid namespace SAS connection string.");
-            }
-            catch (Exception ex) when (method == SignInMethod.WindowsBroker && DesktopEntraConnection.IsBrokerLoadFailure(ex))
-            {
-                if (!closing) WriteToLog("Windows broker could not load or initialize its native component. " +
-                    "Restore the complete Windows x64 pilot build including msalruntime.dll, or choose File > Connect with Microsoft Entra > System browser.");
-            }
-            catch (Exception ex) when (method != SignInMethod.NamespaceSas &&
-                (ex is Azure.Identity.AuthenticationFailedException || ex is Microsoft.Identity.Client.MsalException))
-            {
-                if (!closing)
-                {
-                    var mode = method == SignInMethod.WindowsBroker ? "Windows broker" : "System browser";
-                    WriteToLog($"{mode} sign-in failed. Enter the namespace's tenant ID and choose a work or school account with access. " +
-                        "If sign-in is still blocked, ask your administrator to check consent and Conditional Access.");
-                }
-            }
-            catch (DesktopEntraConnection.DiscoveryTimeoutException ex) { if (!closing) WriteToLog(ex.Message); }
-            catch (Azure.RequestFailedException ex)
-            {
-                if (!closing) WriteToLog($"Queue discovery failed (HTTP {ex.Status}). Check the namespace and discovery permissions.");
-            }
             catch (Exception ex)
             {
-                if (!closing) WriteToLog($"Connection failed ({ex.GetType().Name}).");
+                if (!closing) WriteToLog(ConnectionFailureMessage(method, ex));
             }
             finally
             {
@@ -317,6 +293,34 @@ namespace ServiceBusExplorer.Forms
                     await release.DisposeAsync();
                 }
             }
+        }
+
+        private static string ConnectionFailureMessage(SignInMethod method, Exception error)
+        {
+            if (method == SignInMethod.NamespaceSas)
+            {
+                if (error is ArgumentException) return "Enter a namespace SAS connection string with a shared access key name and key.";
+                if (error is FormatException) return "Enter a valid namespace SAS connection string.";
+            }
+            else
+            {
+                if (method == SignInMethod.WindowsBroker && DesktopEntraConnection.IsBrokerLoadFailure(error))
+                    return "Windows broker could not load or initialize its native component. " +
+                        "Restore the complete Windows x64 pilot build including msalruntime.dll, or choose File > Connect with Microsoft Entra > System browser.";
+                if (error is Azure.Identity.AuthenticationFailedException || error is Microsoft.Identity.Client.MsalException)
+                {
+                    var mode = method == SignInMethod.WindowsBroker ? "Windows broker" : "System browser";
+                    return $"{mode} sign-in failed. Enter the namespace's tenant ID and choose a work or school account with access. " +
+                        "If sign-in is still blocked, ask your administrator to check consent and Conditional Access.";
+                }
+                if (error is DesktopEntraConnection.DiscoveryTimeoutException timeout) return timeout.Message;
+            }
+            if (error is Azure.RequestFailedException request)
+            {
+                var hint = method == SignInMethod.NamespaceSas ? "SAS policy" : "discovery";
+                return $"Queue discovery failed (HTTP {request.Status}). Check the namespace and {hint} permissions.";
+            }
+            return $"Connection failed ({error.GetType().Name}).";
         }
 
         private void ShowEntityTree(IEnumerable<string> names)

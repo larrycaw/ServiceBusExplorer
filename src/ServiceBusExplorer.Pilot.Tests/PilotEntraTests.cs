@@ -24,6 +24,23 @@ public class PilotEntraTests
     }
 
     [Theory]
+    [InlineData("")]
+    [InlineData("abcd1234-1234-1234-1234-123456789abc")]
+    public async System.Threading.Tasks.Task BrowserFactoryBuildsBothClientsWithTheSdkDefaults(string tenant)
+    {
+        var defaults = new InteractiveBrowserCredentialOptions();
+        var options = DesktopEntraConnection.CredentialOptions(tenant, false, IntPtr.Zero);
+        Assert.True(Guid.TryParse(options.ClientId, out var id));
+        Assert.NotEqual(Guid.Empty, id);
+        Assert.Equal(defaults.ClientId, options.ClientId);
+        Assert.Equal(defaults.AuthorityHost, options.AuthorityHost);
+        Assert.Null(options.TokenCachePersistenceOptions);
+        const string host = "sample-ns.servicebus.windows.net";
+        await using var connection = DesktopEntraConnection.Create(host, options);
+        Assert.Equal(host, connection.FullyQualifiedNamespace);
+    }
+
+    [Theory]
     [InlineData("sample-ns.servicebus.windows.net")]
     [InlineData("sample-ns/queue")]
     [InlineData(@"sample-ns\queue")]

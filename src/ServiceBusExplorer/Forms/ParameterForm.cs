@@ -76,15 +76,8 @@ namespace ServiceBusExplorer.Forms
                     Tag = i 
                 };
                 
-                if (parameterNameList.Count == parameterValueList.Count)
-                {
-                    textBox.Text = parameterValueList[i];
-                }
-                if (canBeNullList != null && 
-                    parameterValueList.Count == canBeNullList.Count)
-                {
-                    textBox.TextChanged += textBox_TextChanged;
-                }
+                textBox.Text = parameterValueList?.ElementAtOrDefault(i);
+                textBox.TextChanged += textBox_TextChanged;
                 mainPanel.Controls.Add(textBox);
                 textBox.BringToFront();
                 labelY += 48;
@@ -101,7 +94,7 @@ namespace ServiceBusExplorer.Forms
             var ok = true;
             for (var i = 0; i < textBoxList.Count; i++)
             {
-                if (string.IsNullOrWhiteSpace(textBoxList[i].Text) && !canBeNullList[i])
+                if (string.IsNullOrWhiteSpace(textBoxList[i].Text) && canBeNullList?.ElementAtOrDefault(i) != true)
                 {
                     ok = false;
                     break;

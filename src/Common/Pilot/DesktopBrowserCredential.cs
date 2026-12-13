@@ -111,6 +111,8 @@ namespace ServiceBusExplorer.Helpers
                 .WithCachePartitionKey("mode", partition)
                 .WithClaims(claims);
             if (account == null) request.WithPrompt(Prompt.SelectAccount);
+            // NoPrompt omits the prompt parameter on this interactive browser request.
+            // Entra can still require user interaction for the connected account.
             else request.WithAccount(account).WithPrompt(Prompt.NoPrompt);
             return await signIn(request, token).ConfigureAwait(false);
         }
@@ -119,21 +121,30 @@ namespace ServiceBusExplorer.Helpers
         // on CAE requests, including when Azure.Core forwards a claims challenge.
         private static string RequestClaims(bool cae, string claims)
         {
-            if (!cae) return claims;
-            if (string.IsNullOrEmpty(claims)) return """{"access_token":{"xms_cc":{"values":["CP1"]}}}""";
+            if (string.IsNullOrEmpty(claims))
+                return cae ? """{"access_token":{"xms_cc":{"values":["CP1"]}}}""" : claims;
             try
             {
                 var root = JsonNode.Parse(claims) as JsonObject ?? throw new JsonException();
-                var access = root["access_token"] ??= new JsonObject();
-                var capabilities = access["xms_cc"] ??= new JsonObject();
-                var values = (capabilities["values"] ??= new JsonArray()).AsArray();
-                if (!values.Any(value => string.Equals(value?.GetValue<string>(), "CP1", StringComparison.OrdinalIgnoreCase)))
+                var access = GetOrAdd(root, "access_token", new JsonObject()).AsObject();
+                var capabilities = GetOrAdd(access, "xms_cc", new JsonObject()).AsObject();
+                var values = GetOrAdd(capabilities, "values", new JsonArray()).AsArray();
+                if (values.Any(value => value?.GetValueKind() != JsonValueKind.String))
+                    throw new JsonException();
+                if (!cae) return claims;
+                if (!values.Any(value => string.Equals(value.GetValue<string>(), "CP1", StringComparison.OrdinalIgnoreCase)))
                     values.Add("CP1");
                 return root.ToJsonString();
             }
             catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException)
             {
                 throw new AuthenticationFailedException("Microsoft Entra returned an invalid claims challenge.");
+            }
+
+            static JsonNode GetOrAdd(JsonObject parent, string name, JsonNode fallback)
+            {
+                if (parent.TryGetPropertyValue(name, out var value)) return value ?? throw new JsonException();
+                return parent[name] = fallback;
             }
         }
     }

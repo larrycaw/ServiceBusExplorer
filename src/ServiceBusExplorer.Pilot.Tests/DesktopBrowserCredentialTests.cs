@@ -42,6 +42,9 @@ public sealed class DesktopBrowserCredentialTests
         var next = await credential.GetTokenAsync(Messaging, default);
 
         var login = Assert.Single(entra.BrowserRequests);
+        var defaults = new InteractiveBrowserCredentialOptions();
+        Assert.Equal(defaults.ClientId, login["client_id"]);
+        Assert.Equal(defaults.AuthorityHost.GetLeftPart(UriPartial.Authority), entra.LoginAuthority);
         Assert.Equal("select_account", login["prompt"]);
         Assert.Equal(tenant.Length == 0 ? "organizations" : tenant, entra.LoginTenant);
         AssertCae(login);
@@ -119,6 +122,73 @@ public sealed class DesktopBrowserCredentialTests
         Assert.Equal("c1", JsonNode.Parse(challenge["claims"])["access_token"]["acrs"]["values"][0].GetValue<string>());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProviderClaimsReachOneInteractiveRetryForTheSameAccount(bool denyRetry)
+    {
+        using var entra = new OfflineEntra();
+        var credential = entra.Connect(Tenant);
+        await credential.GetTokenAsync(Messaging, default);
+        entra.RefreshError = "interaction_required";
+        entra.RefreshClaims = """{"access_token":{"acrs":{"values":["c2"]},"xms_cc":{"values":["other"]}}}""";
+        entra.DenyAuthorizationCode = denyRetry;
+
+        var retry = credential.GetTokenAsync(Discovery, default).AsTask();
+        if (denyRetry)
+            await Assert.ThrowsAsync<AuthenticationFailedException>(() => retry);
+        else
+            Assert.Equal("token-3", (await retry).Token);
+
+        Assert.Equal(2, entra.BrowserRequests.Count);
+        var login = entra.BrowserRequests.Last();
+        Assert.Equal(Tenant, entra.LoginTenant);
+        Assert.Equal("user@example.invalid", login["login_hint"]);
+        Assert.Null(login["prompt"]);
+        var access = JsonNode.Parse(login["claims"])["access_token"];
+        Assert.Equal("c2", access["acrs"]["values"][0].GetValue<string>());
+        Assert.Equal(new[] { "other", "CP1" }, access["xms_cc"]["values"].AsArray().Select(node => node.GetValue<string>()));
+        Assert.Equal(new[] { "authorization_code", "refresh_token", "authorization_code" },
+            entra.TokenRequests.Select(request => request["grant_type"]));
+    }
+
+    [Theory]
+    [InlineData("[null]")]
+    [InlineData("[true]")]
+    [InlineData("[1]")]
+    [InlineData("[{}]")]
+    [InlineData("[\"CP1\",false]")]
+    [InlineData("null")]
+    public async Task MalformedCapabilitiesFailBeforeOpeningTheBrowser(string values)
+    {
+        using var entra = new OfflineEntra();
+        var credential = entra.Connect(Tenant);
+        var claims = "{\"access_token\":{\"xms_cc\":{\"values\":" + values + "}}}";
+        var request = new TokenRequestContext([Scope], claims: claims, isCaeEnabled: true);
+        var error = await Assert.ThrowsAsync<AuthenticationFailedException>(() => credential.GetTokenAsync(request, default).AsTask());
+        Assert.Equal("Microsoft Entra returned an invalid claims challenge.", error.Message);
+        Assert.Empty(entra.BrowserRequests);
+        Assert.Empty(entra.TokenRequests);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MalformedProviderClaimsStopBeforeInteractiveRetry(bool cae)
+    {
+        using var entra = new OfflineEntra();
+        var credential = entra.Connect(Tenant);
+        await credential.GetTokenAsync(cae ? Messaging : Discovery, default);
+        entra.RefreshError = "interaction_required";
+        entra.RefreshClaims = """{"access_token":{"xms_cc":{"values":["CP1",{"private":true}]}}}""";
+
+        var error = await Assert.ThrowsAsync<AuthenticationFailedException>(() =>
+            credential.GetTokenAsync(cae ? Discovery : Messaging, default).AsTask());
+        Assert.Equal("Microsoft Entra returned an invalid claims challenge.", error.Message);
+        Assert.Single(entra.BrowserRequests);
+        Assert.Equal(2, entra.TokenRequests.Count);
+    }
+
     [Fact]
     public async Task DenialDoesNotOpenAnotherBrowserOrExposeTheIdentityProviderMessage()
     {
@@ -142,8 +212,9 @@ public sealed class DesktopBrowserCredentialTests
         entra.RefreshError = "interaction_required";
         entra.User = Guid.NewGuid().ToString();
 
-        await Assert.ThrowsAsync<AuthenticationFailedException>(() => credential.GetTokenAsync(Messaging, default).AsTask());
+        var error = await Assert.ThrowsAsync<AuthenticationFailedException>(() => credential.GetTokenAsync(Messaging, default).AsTask());
 
+        Assert.Equal("Reconnect to change the signed-in account.", error.Message);
         Assert.Equal(2, entra.BrowserRequests.Count);
     }
 
@@ -233,8 +304,11 @@ public sealed class DesktopBrowserCredentialTests
         private readonly HttpClient client;
         internal readonly List<NameValueCollection> BrowserRequests = [];
         internal readonly List<NameValueCollection> TokenRequests = [];
+        internal string LoginAuthority;
         internal string LoginTenant;
         internal string RefreshError;
+        internal string RefreshClaims;
+        internal bool DenyAuthorizationCode;
         internal Task WaitForLogin = Task.CompletedTask;
 
         public OfflineEntra() => client = new HttpClient(this, disposeHandler: false);
@@ -242,7 +316,6 @@ public sealed class DesktopBrowserCredentialTests
         internal DesktopBrowserCredential Connect(string tenant)
         {
             var options = DesktopEntraConnection.CredentialOptions(tenant, false, IntPtr.Zero);
-            options.AuthorityHost = AzureAuthorityHosts.AzurePublicCloud;
             return new DesktopBrowserCredential(options, this, (request, token) => request.WithCustomWebUi(this).ExecuteAsync(token));
         }
 
@@ -251,6 +324,7 @@ public sealed class DesktopBrowserCredentialTests
         public async Task<Uri> AcquireAuthorizationCodeAsync(Uri authorizationUri, Uri redirectUri, CancellationToken cancellationToken)
         {
             var request = HttpUtility.ParseQueryString(authorizationUri.Query);
+            LoginAuthority = authorizationUri.GetLeftPart(UriPartial.Authority);
             LoginTenant = authorizationUri.Segments[1].TrimEnd('/');
             BrowserRequests.Add(request);
             await WaitForLogin.WaitAsync(cancellationToken);
@@ -263,11 +337,11 @@ public sealed class DesktopBrowserCredentialTests
             Assert.EndsWith("/oauth2/v2.0/token", request.RequestUri.AbsolutePath);
             var form = HttpUtility.ParseQueryString(await request.Content.ReadAsStringAsync(cancellationToken));
             TokenRequests.Add(form);
-            if (form["grant_type"] == "refresh_token" && RefreshError != null)
+            if (RefreshError != null && (form["grant_type"] == "refresh_token" || DenyAuthorizationCode))
             {
                 return new HttpResponseMessage(HttpStatusCode.BadRequest)
                 {
-                    Content = new StringContent(JsonSerializer.Serialize(new { error = RefreshError, error_description = "private" }),
+                    Content = new StringContent(JsonSerializer.Serialize(new { error = RefreshError, error_description = "private", claims = RefreshClaims }),
                         Encoding.UTF8, "application/json")
                 };
             }

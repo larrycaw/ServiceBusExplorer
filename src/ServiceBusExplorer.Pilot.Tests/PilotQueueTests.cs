@@ -167,20 +167,118 @@ public sealed class PilotQueueTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task DiscoveryFailureGivesModeSpecificGuidanceWithoutPrivateDetails(bool sas) => OnDesktopThread(async () =>
+    {
+        using var main = new MainForm(null);
+        main.Show();
+        var broker = new Broker();
+        await main.ConnectAsync(() => new DesktopServiceBusConnection(broker, new QueueCatalog()),
+            (_, _) => throw new RequestFailedException(403, "private response"),
+            sas ? MainForm.SignInMethod.NamespaceSas : MainForm.SignInMethod.SystemBrowser);
+        var log = Find<ListBox>(main, "lstLog").Items.Cast<string>().ToArray();
+        var hint = sas ? "SAS policy" : "discovery";
+        Assert.Equal($"Queue discovery failed (HTTP 403). Check the namespace and {hint} permissions.", log.Last());
+        Assert.DoesNotContain(log, line => line.Contains("private"));
+        Assert.True(broker.Disposed);
+        await CloseAsync(main);
+    });
+
+    [Fact]
+    public Task EntraMenuChecksBusyAndOwnedWindowsBeforePromptingAndAfterDiscovery() => OnDesktopThread(async () =>
+    {
+        using var main = new MainForm(null);
+        using var child = new Form();
+        main.Show();
+        var current = new Broker();
+        var candidate = new Broker();
+        await ConnectAsync(main, current);
+        var discovery = new TaskCompletionSource<IReadOnlyList<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var switching = main.ConnectAsync(() => new DesktopServiceBusConnection(candidate, new QueueCatalog()),
+            (_, _) => discovery.Task, MainForm.SignInMethod.SystemBrowser);
+        var log = Find<ListBox>(main, "lstLog").Items.Cast<string>();
+        const string closeWindows = "Close the open message or listener windows before switching connections.";
+        try
+        {
+            AssertNoPrompt("System browser");
+            Assert.Equal("A connection change is already in progress. Wait for it to finish before connecting again.", log.Last());
+            child.Show(main);
+            discovery.SetResult(Array.Empty<string>());
+            await switching.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(candidate.Disposed);
+            Assert.False(current.Disposed);
+            Assert.Equal(closeWindows, log.Last());
+            var count = log.Count();
+            AssertNoPrompt("Windows broker");
+            Assert.Equal(count + 1, log.Count());
+            Assert.Equal(closeWindows, log.Last());
+        }
+        finally
+        {
+            discovery.TrySetResult(Array.Empty<string>());
+            await switching.WaitAsync(TimeSpan.FromSeconds(5));
+            child.Close();
+            await CloseAsync(main);
+        }
+
+        void AssertNoPrompt(string choice)
+        {
+            using var driver = new System.Windows.Forms.Timer { Interval = 10 };
+            driver.Tick += (_, _) =>
+            {
+                foreach (var modal in main.OwnedForms.Where(form => form.Modal))
+                {
+                    driver.Stop();
+                    modal.DialogResult = DialogResult.Cancel;
+                }
+            };
+            driver.Start();
+            ClickEntraMenu(main, choice);
+            Assert.True(driver.Enabled, "A blocked connection opened a sign-in prompt.");
+        }
+    });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task ParameterFormRevalidatesMissingValuesAndEnterHonorsDisabledOk(bool partialFlags) => OnDesktopThread(() =>
+    {
+        using var dialog = new KeyboardParameterForm(partialFlags ? [true] : null);
+        dialog.Show();
+        var ok = Find<Button>(dialog, "btnOk");
+        Assert.False(ok.Enabled);
+        dialog.PressEnter();
+        Assert.True(dialog.Visible);
+        Assert.Null(dialog.ParameterValues);
+        Find<TextBox>(dialog, "txtRequired").Text = "value";
+        Assert.Equal(partialFlags, ok.Enabled);
+        if (!partialFlags) Find<TextBox>(dialog, "txtFirst").Text = "first";
+        Assert.True(ok.Enabled);
+        dialog.PressEnter();
+        Assert.Equal(new[] { partialFlags ? "" : "first", "value" }, dialog.ParameterValues);
+        return Task.CompletedTask;
+    });
+
+    private sealed class KeyboardParameterForm(bool[] flags) : ParameterForm("Test", ["First", "Required"], [], flags)
+    {
+        internal void PressEnter() => OnKeyPress(new KeyPressEventArgs('\r'));
+    }
+
     [Fact]
     public Task EntraDialogDriverSurfacesUnexpectedOwnedFormCountAndCancelsPrompt() => OnDesktopThread(async () =>
     {
         using var main = new MainForm(null);
         using var extra = new Form();
         main.Show();
-        extra.Show(main);
-        Assert.Throws<Xunit.Sdk.SingleException>(() => SubmitEntraDialog(main, "System browser", ""));
+        Assert.Throws<Xunit.Sdk.SingleException>(() => SubmitEntraDialog(main, "System browser", "", () => extra.Show(main)));
         Assert.Same(extra, Assert.Single(main.OwnedForms));
         extra.Close();
         await CloseAsync(main);
     });
 
-    private static void SubmitEntraDialog(MainForm main, string choice, string tenant)
+    private static void SubmitEntraDialog(MainForm main, string choice, string tenant, Action beforeInspect = null)
     {
         System.Runtime.ExceptionServices.ExceptionDispatchInfo dialogError = null;
         using var driver = new System.Windows.Forms.Timer { Interval = 10 };
@@ -189,6 +287,7 @@ public sealed class PilotQueueTests
             driver.Stop();
             try
             {
+                beforeInspect?.Invoke();
                 var dialog = Assert.IsType<ParameterForm>(Assert.Single(main.OwnedForms));
                 var ok = Find<Button>(dialog, "btnOk");
                 Find<TextBox>(dialog, "txtTenant ID (optional)").Text = tenant;
@@ -204,12 +303,17 @@ public sealed class PilotQueueTests
                     modal.DialogResult = DialogResult.Cancel;
             }
         };
-        var file = (ToolStripMenuItem)Assert.Single(main.Controls.OfType<MenuStrip>()).Items["fileToolStripMenuItem"];
-        var entra = (ToolStripMenuItem)file.DropDownItems["connectUsingEntraToolStripMenuItem"];
         driver.Start();
-        entra.DropDownItems.Cast<ToolStripItem>().Single(item => item.Text == choice).PerformClick();
+        ClickEntraMenu(main, choice);
         dialogError?.Throw();
         Assert.False(driver.Enabled, "The Entra menu did not open a modal dialog.");
+    }
+
+    private static void ClickEntraMenu(MainForm main, string choice)
+    {
+        var file = (ToolStripMenuItem)Assert.Single(main.Controls.OfType<MenuStrip>()).Items["fileToolStripMenuItem"];
+        var entra = (ToolStripMenuItem)file.DropDownItems["connectUsingEntraToolStripMenuItem"];
+        entra.DropDownItems.Cast<ToolStripItem>().Single(item => item.Text == choice).PerformClick();
     }
 
     private sealed class EntraCatalog(bool abandon) : QueueCatalog
