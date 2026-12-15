@@ -56,10 +56,24 @@ namespace ServiceBusExplorer.Helpers
 
         internal static bool IsBrokerUnavailable(Exception error)
         {
+            if (error == null) return false;
             var unavailable = false;
-            for (var cause = error; cause != null; cause = cause.InnerException)
+            var pending = new Stack<Exception>();
+            pending.Push(error);
+            while (pending.Count > 0)
             {
+                var cause = pending.Pop();
                 if (cause is OperationCanceledException) return false;
+                if (cause is AggregateException aggregate)
+                {
+                    foreach (var inner in aggregate.InnerExceptions) pending.Push(inner);
+                }
+                else if (cause.InnerException != null)
+                {
+                    pending.Push(cause.InnerException);
+                }
+
+                // Only report unavailability if no cause indicates a different MSAL failure.
                 if (cause is not MsalException msal) continue;
                 if (msal.ErrorCode is not (MsalError.CannotInvokeBroker or MsalError.PlatformNotSupported or MsalError.InvalidOwnerWindowType))
                     return false;

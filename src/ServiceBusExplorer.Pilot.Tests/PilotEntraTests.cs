@@ -90,6 +90,33 @@ public class PilotEntraTests
         Assert.False(DesktopEntraConnection.IsBrokerUnavailable(new MsalClientException("other", code)));
     }
 
+    [Theory]
+    [InlineData("wrapper", true)]
+    [InlineData("cancel", false)]
+    [InlineData("denied", false)]
+    public void BrokerUnavailableChecksAllAggregateCauses(string otherCause, bool expected)
+    {
+        var broker = new MsalClientException(MsalError.CannotInvokeBroker, "synthetic broker error");
+        Exception other = otherCause switch
+        {
+            "cancel" => new OperationCanceledException(),
+            "denied" => new MsalServiceException("access_denied", "synthetic sign-in denial"),
+            _ => new InvalidOperationException("synthetic wrapper")
+        };
+
+        Assert.Equal(expected, DesktopEntraConnection.IsBrokerUnavailable(
+            new AuthenticationFailedException("synthetic", new AggregateException(other, new AggregateException(broker)))));
+        Assert.Equal(expected, DesktopEntraConnection.IsBrokerUnavailable(new AggregateException(broker, other)));
+    }
+
+    [Fact]
+    public void BrokerUnavailableDoesNotMaskAnInnerMsalDenial()
+    {
+        var denied = new MsalServiceException("access_denied", "synthetic sign-in denial");
+        var broker = new MsalClientException(MsalError.CannotInvokeBroker, "synthetic wrapper", denied);
+        Assert.False(DesktopEntraConnection.IsBrokerUnavailable(broker));
+    }
+
     [Fact]
     public async Task QueueDiscoveryUsesFrameworkApiAndSurfacesUnauthorizedAccess()
     {
