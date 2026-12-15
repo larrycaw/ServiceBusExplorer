@@ -241,6 +241,7 @@ namespace ServiceBusExplorer.Forms
         private bool saveMessageToFile = true;
         private bool savePropertiesToFile = true;
         private bool saveCheckpointsToFile = true;
+        internal bool SaveCheckpointsToFile => saveCheckpointsToFile;
         private bool closeInProgress;
         private readonly List<Tuple<string, string>> fileNames = new List<Tuple<string, string>>();
         private readonly string argumentName;
@@ -4611,7 +4612,11 @@ namespace ServiceBusExplorer.Forms
         {
             if (saveCheckpointsToFile)
             {
-                EventProcessorCheckpointHelper.ReadCheckpoints();
+                try { EventProcessorCheckpointHelper.ReadCheckpoints(); }
+                catch (Exception)
+                {
+                    WriteToLog("Event Hub checkpoints could not be loaded. Check file access and reconcile conflicting records before starting a listener.");
+                }
             }
         }
 
@@ -7169,7 +7174,9 @@ namespace ServiceBusExplorer.Forms
             try
             {
                 CancelOperationsOnClose();
-                await ListenerShutdownCoordinator.Shared.StopAndPersistAsync(PersistOnClose, ReportCloseFailure);
+                await ListenerShutdownCoordinator.Shared.StopAndPersistAsync(PersistOnClose, _ =>
+                    ConfirmCheckpointDiscard(question => MessageBox.Show(this, question, "Unsaved Event Hub checkpoints",
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes));
                 // Post the second close even when all awaits completed synchronously, avoiding reentrancy.
                 if (!IsDisposed) BeginInvoke(new Action(Close));
             }
@@ -7188,6 +7195,14 @@ namespace ServiceBusExplorer.Forms
             cancellationTokenSource.Cancel(false);
         }
 
+        internal static void ConfirmCheckpointDiscard(Func<string, bool> confirm)
+        {
+            const string question = "Some Event Hub checkpoints could not be saved. Listeners have stopped. " +
+                "Choose No to keep pending changes, check file access and reconcile other sessions before closing again. " +
+                "Discard unsaved checkpoint changes and exit?";
+            if (!confirm(question)) throw new OperationCanceledException("Close canceled. Pending checkpoint changes were kept.");
+        }
+
         private void PersistOnClose()
         {
             if (saveMessageToFile)
@@ -7202,8 +7217,8 @@ namespace ServiceBusExplorer.Forms
             }
             if (saveCheckpointsToFile)
             {
-                try { EventProcessorCheckpointHelper.WriteCheckpoints(); }
-                catch (Exception ex) { ReportCloseFailure(ex); }
+                try { EventProcessorCheckpointHelper.WriteCheckpointsOnClose(); }
+                catch (Exception) { throw new IOException("Some Event Hub checkpoints could not be saved."); }
             }
         }
 

@@ -829,6 +829,36 @@ namespace ServiceBusExplorer.Controls
             sorting = false;
         }
 
+        internal Func<bool> SaveCheckpointsToFile { private get; set; }
+
+        // Decide for every partition before starting any reader. Keep the confirmed keys
+        // for saves too, including when a start time overrides the saved position.
+        internal static IReadOnlyDictionary<string, string> ResolveCheckpointNamespaces(
+            string host, string legacy, string hub, string group, IEnumerable<string> partitions,
+            Func<string, bool> confirm, Action<string> report, bool refreshFromFile = false)
+        {
+            if (refreshFromFile)
+            {
+                try { EventProcessorCheckpointHelper.ReadCheckpoints(); }
+                catch (Exception)
+                {
+                    report("No reader started. Check checkpoint file access and reconcile changes from other sessions before starting again.");
+                    return null;
+                }
+            }
+            var keys = partitions.ToDictionary(id => id, id =>
+                EventProcessorCheckpointHelper.GetCheckpointNamespace(host, legacy, hub, group, id));
+            var ambiguous = keys.Where(pair => pair.Value != host).Select(pair => pair.Key).ToArray();
+            if (ambiguous.Length == 0) return keys;
+
+            var question = $"Use legacy checkpoints stored as '{legacy}' for {host}/{hub} " +
+                $"(group {group}, partitions {string.Join(", ", ambiguous)})? " +
+                "The short name does not identify the cloud. Confirm only if these checkpoints belong to this namespace.";
+            if (confirm?.Invoke(question) == true) return keys;
+            report("Legacy checkpoints were not confirmed. No reader started and no checkpoint changed.");
+            return null;
+        }
+
         // ReSharper disable once FunctionComplexityOverflow
         private async void btnStart_Click(object sender, EventArgs e)
         {
@@ -840,6 +870,22 @@ namespace ServiceBusExplorer.Controls
             }
             if (string.Compare(btnStart.Text, Start, StringComparison.OrdinalIgnoreCase) == 0)
             {
+                var eventHub = eventHubPath;
+                IReadOnlyDictionary<string, string> checkpointNamespaces;
+                try
+                {
+                    var legacyNamespace = string.IsNullOrWhiteSpace(iotHubConnectionString) ? serviceBusHelper.Namespace : null;
+                    var checkpointHost = legacyNamespace != null && !serviceBusHelper.IsCloudNamespace
+                        ? legacyNamespace : eventHubMetadataClient.FullyQualifiedNamespace;
+                    checkpointNamespaces = ResolveCheckpointNamespaces(checkpointHost, legacyNamespace, eventHub,
+                        consumerGroupName, partitionRuntumeInformationList.Select(p => p.Id),
+                        question => MessageBox.Show(this, question, "Confirm legacy checkpoints", MessageBoxButtons.YesNo,
+                            MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes,
+                        message => writeToLog(message), SaveCheckpointsToFile?.Invoke() == true);
+                }
+                catch (Exception ex) { HandleException(ex); return; }
+                if (checkpointNamespaces == null || shuttingDown || IsDisposed) return;
+
                 if (startLog != null && checkBoxLogging.Checked)
                 {
                     startLog();
@@ -867,9 +913,6 @@ namespace ServiceBusExplorer.Controls
                     Interval = 1000 * txtRefreshInformation.IntegerValue
                 };
                 timer.Elapsed += timer_Elapsed;
-                var ns = string.IsNullOrWhiteSpace(iotHubConnectionString)
-                    ? serviceBusHelper.Namespace : eventHubMetadataClient.FullyQualifiedNamespace;
-                var eventHub = eventHubPath;
                 var maxBatchSize = txtMaxBatchSize.IntegerValue > 0 ? txtMaxBatchSize.IntegerValue : 1;
                 var receiveTimeout = TimeSpan.FromSeconds(txtReceiveTimeout.IntegerValue);
                 try
@@ -880,6 +923,7 @@ namespace ServiceBusExplorer.Controls
                     // Saved offsets identify the last successfully processed event, never an explicit start position.
                     foreach (var partitionRuntimeInformation in partitionRuntumeInformationList)
                     {
+                        var ns = checkpointNamespaces[partitionRuntimeInformation.Id];
                         ModernEventPosition startingPosition;
                         if (startDateTimeEnabled)
                         {

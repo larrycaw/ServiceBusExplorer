@@ -422,7 +422,8 @@ namespace ServiceBusExplorer.Forms
                 {
                     var partitionListenerControl = ThemeManager.ReplaceHostedContent(
                         panelMain,
-                        () => new PartitionListenerControl(WriteToLog, StopLog, StartLog, listenerHelper, consumerGroupDescription, descriptions),
+                        () => new PartitionListenerControl(WriteToLog, StopLog, StartLog, listenerHelper, consumerGroupDescription, descriptions)
+                        { SaveCheckpointsToFile = () => mainForm.SaveCheckpointsToFile },
                         control =>
                         {
                             control.Location = new Point(1, panelMain.HeaderHeight + 1);
@@ -474,7 +475,8 @@ namespace ServiceBusExplorer.Forms
 
                 var partitionListenerControl = ThemeManager.ReplaceHostedContent(
                     panelMain,
-                    () => new PartitionListenerControl(WriteToLog, StopLog, StartLog, connectionString, hubName, consumerGroup),
+                    () => new PartitionListenerControl(WriteToLog, StopLog, StartLog, connectionString, hubName, consumerGroup)
+                        { SaveCheckpointsToFile = () => mainForm.SaveCheckpointsToFile },
                     control =>
                     {
                         control.Location = new Point(1, panelMain.HeaderHeight + 1);

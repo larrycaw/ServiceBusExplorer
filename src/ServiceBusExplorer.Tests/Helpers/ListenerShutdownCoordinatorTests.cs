@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Reflection;
 using System.Threading.Tasks;
 using FluentAssertions;
 using Microsoft.ServiceBus.Messaging;
@@ -12,16 +11,6 @@ namespace ServiceBusExplorer.Tests.Helpers
 {
     public class ListenerShutdownCoordinatorTests
     {
-        [Fact]
-        public void CheckpointFileWriteFailureIsReportedToTheClosingCaller()
-        {
-            var writeFile = typeof(EventProcessorCheckpointHelper).GetMethod("WriteFile", BindingFlags.NonPublic | BindingFlags.Static);
-            // An existing directory cannot be overwritten as a checkpoint file.
-            Action write = () => writeFile.Invoke(null, new object[] { Path.GetTempPath(), "checkpoint" });
-            var error = write.Should().Throw<TargetInvocationException>().Which.InnerException;
-            (error is IOException || error is UnauthorizedAccessException).Should().BeTrue();
-        }
-
         [Fact]
         public async Task RepeatedCloseWaitsForEveryFinalCheckpointAndPersistsOnce()
         {

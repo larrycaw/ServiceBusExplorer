@@ -3,9 +3,13 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using Microsoft.ServiceBus.Messaging;
 using Newtonsoft.Json;
+using ServiceBusExplorer.Controls;
+using ServiceBusExplorer.Forms;
 using ServiceBusExplorer.Helpers;
+using ServiceBusExplorer.UIHelpers;
 using Xunit;
 
 namespace ServiceBusExplorer.Tests.Helpers
@@ -28,7 +32,7 @@ namespace ServiceBusExplorer.Tests.Helpers
         public EventHubCheckpointPersistenceTests()
         {
             Directory.CreateDirectory(directory);
-            foreach (var name in new[] { "filePath", "itemList", "canWriteCheckpoints", "pendingSanitizedWrite" })
+            foreach (var name in new[] { "filePath", "itemList", "canWriteCheckpoints", "pendingSanitizedWrite", "lastReadHash", "lastReadLeases", "lastReadGroups" })
                 saved[name] = Field(name).GetValue(null);
             savedMap = new Dictionary<string, EventProcessorCheckpointInfo>(Map);
             Map.Clear();
@@ -36,6 +40,9 @@ namespace ServiceBusExplorer.Tests.Helpers
             Field("itemList").SetValue(null, null);
             Field("canWriteCheckpoints").SetValue(null, false);
             Field("pendingSanitizedWrite").SetValue(null, false);
+            Field("lastReadHash").SetValue(null, null);
+            Field("lastReadLeases").SetValue(null, null);
+            Field("lastReadGroups").SetValue(null, null);
         }
 
         [Theory]
@@ -129,6 +136,534 @@ namespace ServiceBusExplorer.Tests.Helpers
             EventProcessorCheckpointHelper.SetLease("plain", "hub", "$Default", "0", new Lease { PartitionId = "0", SequenceNumber = 3, Offset = "3" });
             EventProcessorCheckpointHelper.WriteCheckpoints();
             Assert.Single(JsonConvert.DeserializeObject<List<EventProcessorCheckpointInfo>>(File.ReadAllText(FilePath)));
+        }
+
+        [Fact]
+        public void FrameworkRequiresConsentBeforeStartingAnyPartitionWithAnAmbiguousShortKey()
+        {
+            const string host = "sample.servicebus.chinacloudapi.cn";
+            File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[]
+            {
+                Item("sample", ("0", 99, "990"), ("1", 4, "40"), ("2", 3, "30")),
+                Item(host, ("0", 2, "20")), Item("sample.servicebus.windows.net", ("1", 5, "50"))
+            }));
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            var before = File.ReadAllText(FilePath);
+            var status = new List<string>();
+            IReadOnlyDictionary<string, string> Resolve(Func<string, bool> confirm) =>
+                PartitionListenerControl.ResolveCheckpointNamespaces(host, "sample", "hub", "$Default",
+                    new[] { "0", "1", "2", "3" }, confirm, status.Add);
+
+            const string cancelled = "Legacy checkpoints were not confirmed. No reader started and no checkpoint changed.";
+            Assert.Null(Resolve(null));
+            Assert.Equal(cancelled, Assert.Single(status));
+            status.Clear();
+            var prompts = new List<string>();
+            Assert.Null(Resolve(question => { prompts.Add(question); return false; }));
+            Assert.Equal(cancelled, Assert.Single(status));
+            status.Clear();
+            var prompt = Assert.Single(prompts);
+            Assert.Contains("'sample'", prompt);
+            Assert.Contains(host + "/hub", prompt);
+            Assert.Contains("group $Default, partitions 1, 2)", prompt);
+            Assert.Equal(before, File.ReadAllText(FilePath));
+
+            var confirmed = Resolve(_ => true);
+            Assert.Equal(host, confirmed["0"]);
+            Assert.Equal("sample", confirmed["1"]);
+            Assert.Equal("sample", confirmed["2"]);
+            Assert.Equal(host, confirmed["3"]);
+            var exact = PartitionListenerControl.ResolveCheckpointNamespaces(host, "sample", "hub", "$Default",
+                new[] { "0", "3" }, _ => throw new InvalidOperationException(), status.Add);
+            Assert.Equal(host, exact["0"]);
+            Assert.Equal(host, exact["3"]);
+            var iot = PartitionListenerControl.ResolveCheckpointNamespaces(host, null, "hub", "$Default",
+                new[] { "1" }, _ => throw new InvalidOperationException(), status.Add);
+            Assert.Equal(host, iot["1"]);
+            Assert.Empty(status);
+        }
+
+        [Fact]
+        public async System.Threading.Tasks.Task FrameworkResumesPilotHostAndSavesBackToTheSelectedPartitionIdentity()
+        {
+            const string host = "sample.servicebus.windows.net";
+            string Select(string name, string legacy, string id) =>
+                EventProcessorCheckpointHelper.GetCheckpointNamespace(name, legacy, "hub", "$Default", id);
+            // The pilot uses the full host for new entries. The old short key may refer to a different cloud.
+            File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[]
+            {
+                Item("sample", ("0", 99, "990"), ("1", 4, "40")), Item(host, ("0", 2, "20"))
+            }));
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            var ns = Select(host, "sample", "0");
+            Assert.Equal(host, ns);
+            Assert.Equal("sample", Select(host, "sample", "1"));
+            Assert.Equal(host, Select(host, null, "1")); // IoT uses the Event Hubs-compatible host only.
+            Assert.Equal(host, Select(host, "sample", "2"));
+            const string other = "sample.servicebus.chinacloudapi.cn";
+            Assert.Equal(other, Select(other, null, "0"));
+            Assert.Equal(host, Select(host, "unrelated", "1"));
+            var lease = EventProcessorCheckpointHelper.GetLease(ns, "hub", "$Default", "0");
+            Assert.Equal(Azure.Messaging.EventHubs.Consumer.EventPosition.FromOffset("20", false),
+                EventHubCheckpointIdentity.ResumeAfter(lease));
+            await EventProcessorCheckpointHelper.CheckpointAsync(ns, "hub", "$Default", lease, "30");
+            EventProcessorCheckpointHelper.WriteCheckpoints();
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            Assert.Equal("30", EventProcessorCheckpointHelper.GetLease(host, "hub", "$Default", "0").Offset);
+            Assert.Equal("990", EventProcessorCheckpointHelper.GetLease("sample", "hub", "$Default", "0").Offset);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void PartialSaveRebasesOnlyCommittedPartitionsAndAllowsAnotherAdvance(bool interactive)
+        {
+            const string host = "sample.servicebus.windows.net";
+            void External(string conflict, string independent) => File.WriteAllText(FilePath, JsonConvert.SerializeObject(
+                new[] { Item(host, ("0", 1, conflict), ("1", 1, independent)) }));
+            Lease Local(string id) => EventProcessorCheckpointHelper.GetLease(host, "hub", "$Default", id);
+            string Disk(string id) => Assert.Single(JsonConvert.DeserializeObject<List<EventProcessorCheckpointInfo>>(
+                File.ReadAllText(FilePath))).Leases[id].Offset;
+            void Advance(string value) => EventProcessorCheckpointHelper.WriteCheckpoint(host, "hub", "$Default",
+                new Lease { PartitionId = "1", Offset = value, SequenceNumber = 1 });
+
+            External("base", "10");
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            Local("0").Offset = "pending";
+            External("external", "10");
+            if (interactive) Advance("20");
+            else
+            {
+                Local("1").Offset = "20";
+                Assert.Throws<IOException>(EventProcessorCheckpointHelper.WriteCheckpoints);
+            }
+            Assert.Equal("20", Disk("1"));
+            Assert.Equal("20", Local("1").Offset);
+            Advance("30");
+            Assert.Equal("30", Disk("1"));
+            Assert.Equal("30", Local("1").Offset);
+            Assert.Equal("external", Disk("0"));
+            Assert.Equal("pending", Local("0").Offset);
+            Assert.Throws<IOException>(EventProcessorCheckpointHelper.WriteCheckpoints);
+            External("external", "40");
+            Assert.Throws<IOException>(() => Advance("50"));
+            Assert.Equal("40", Disk("1"));
+            Assert.Equal("30", Local("1").Offset);
+            Assert.Equal("pending", Local("0").Offset);
+        }
+
+        [Fact]
+        public void HubCaseMatchesWithoutCombiningCloudsGroupsOrAmbiguousSavedVariants()
+        {
+            const string host = "sample.servicebus.windows.net";
+            var first = Item(host, ("0", 1, "10"));
+            first.EventHub = "Orders";
+            var other = Item(host, ("0", 2, "20"));
+            other.EventHub = "orders";
+            other.ConsumerGroup = "$default";
+            var cloud = Item("sample.servicebus.chinacloudapi.cn", ("0", 3, "30"));
+            cloud.EventHub = "orders";
+            void Save() => File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[] { first, other, cloud }));
+            Save();
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            Lease Get(string ns, string group) => EventProcessorCheckpointHelper.GetLease(ns, "ORDERS", group, "0");
+            Assert.Equal("10", Get(host, "$Default").Offset);
+            Assert.Equal("20", Get(host, "$default").Offset);
+            Assert.Equal("30", Get(cloud.Namespace, "$Default").Offset);
+            Get(host, "$Default").Offset = "pending";
+            other.ConsumerGroup = "$Default";
+            Save();
+            var unchanged = File.ReadAllBytes(FilePath);
+            Assert.Throws<IOException>(EventProcessorCheckpointHelper.WriteCheckpoints);
+            Assert.Throws<IOException>(EventProcessorCheckpointHelper.ReadCheckpoints);
+            Assert.Equal("pending", Get(host, "$Default").Offset);
+            Assert.Equal(unchanged, File.ReadAllBytes(FilePath));
+        }
+
+        [Fact]
+        public void FrameworkKeepsUnknownDateTextOnUnrelatedSave()
+        {
+            const string stamp = "2025-01-02T03:04:05.1234000+05:30";
+            var data = new[] { Item("sample", ("0", 1, "10"), ("1", 1, "20")) };
+            var json = Newtonsoft.Json.Linq.JArray.FromObject(data);
+            json[0]["leases"]["0"]["Future"] = new Newtonsoft.Json.Linq.JObject { ["Time"] = stamp };
+            File.WriteAllText(FilePath, json.ToString());
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            EventProcessorCheckpointHelper.GetLease("sample", "hub", "$Default", "1").Offset = "30";
+            EventProcessorCheckpointHelper.WriteCheckpoints();
+            Assert.Contains(stamp, File.ReadAllText(FilePath));
+        }
+
+        [Fact]
+        public void FrameworkStartRefreshesOnlyWhenEnabledAndStopsOnConflict()
+        {
+            const string host = "sample.servicebus.windows.net";
+            void Save(string offset) => File.WriteAllText(FilePath, JsonConvert.SerializeObject(
+                new[] { Item(host, ("0", 1, offset), ("1", 2, "20")) }));
+            Lease Get(string id) => EventProcessorCheckpointHelper.GetLease(host, "hub", "$Default", id);
+            var status = new List<string>();
+            IReadOnlyDictionary<string, string> Start(bool enabled) =>
+                PartitionListenerControl.ResolveCheckpointNamespaces(host, "sample", "hub", "$Default",
+                    new[] { "0", "1" }, _ => throw new InvalidOperationException(), status.Add, enabled);
+            Save("10");
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            Get("1").Offset = "pending";
+            Save("15");
+            Assert.NotNull(Start(false));
+            Assert.Equal("10", Get("0").Offset);
+            Assert.NotNull(Start(true));
+            Assert.Equal("15", Get("0").Offset);
+            Assert.Equal("pending", Get("1").Offset);
+            Assert.Empty(status);
+            Get("0").Offset = "local";
+            Save("private");
+            Assert.Null(Start(true));
+            Assert.Equal("No reader started. Check checkpoint file access and reconcile changes from other sessions before starting again.",
+                Assert.Single(status));
+            Assert.Equal("local", Get("0").Offset);
+            Assert.Equal("pending", Get("1").Offset);
+        }
+
+        [Fact]
+        public async System.Threading.Tasks.Task NormalCloseRetainsConflictsUntilExplicitDiscard()
+        {
+            void Save(string value) => File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[] { Item("sample", ("0", 1, value)) }));
+            Save("base");
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            EventProcessorCheckpointHelper.GetLease("sample", "hub", "$Default", "0").Offset = "pending";
+            Save("private");
+            var before = File.ReadAllBytes(FilePath);
+            var coordinator = new ListenerShutdownCoordinator();
+            var prompts = new List<string>();
+            System.Threading.Tasks.Task Close(bool discard) => coordinator.StopAndPersistAsync(
+                EventProcessorCheckpointHelper.WriteCheckpointsOnClose, _ =>
+                    MainForm.ConfirmCheckpointDiscard(question => { prompts.Add(question); return discard; }));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Close(false));
+            Assert.False(coordinator.CanClose);
+            Assert.Equal("pending", EventProcessorCheckpointHelper.GetLease("sample", "hub", "$Default", "0").Offset);
+            Assert.DoesNotContain("private", Assert.Single(prompts));
+            await Close(true);
+            Assert.True(coordinator.CanClose);
+            Assert.Equal(2, prompts.Count);
+            Assert.Equal(before, File.ReadAllBytes(FilePath));
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ClosePreservesIndependentUpdatesAndNeverOverwritesAConflictingPartition(bool conflict)
+        {
+            const string host = "sample.servicebus.windows.net";
+            void WriteExternal(int sequence) => File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[]
+            {
+                Item(host, ("0", sequence, sequence.ToString()), ("1", 1, "1")), Item("other", ("0", sequence, "other"))
+            }));
+            Lease Get(string id) => EventProcessorCheckpointHelper.GetLease(host, "hub", "$Default", id);
+
+            WriteExternal(1);
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            Get("1").Offset = "local";
+            if (conflict) Get("0").Offset = "pending";
+            WriteExternal(2);
+            if (conflict)
+            {
+                Assert.Throws<IOException>(() => EventProcessorCheckpointHelper.WriteCheckpoints());
+                Assert.Equal("pending", Get("0").Offset);
+                Assert.Throws<IOException>(EventProcessorCheckpointHelper.ReadCheckpoints);
+                Assert.Equal("pending", Get("0").Offset);
+                Assert.Throws<IOException>(() => EventProcessorCheckpointHelper.WriteCheckpoints());
+                // Explicitly withdraw this edit before adopting the other session's value.
+                Get("0").Offset = "1";
+            }
+            else
+            {
+                EventProcessorCheckpointHelper.WriteCheckpoints();
+                Assert.Equal("2", Get("0").Offset);
+                EventProcessorCheckpointHelper.WriteCheckpoints();
+            }
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            Assert.Equal("2", Get("0").Offset);
+            Assert.Equal("local", Get("1").Offset);
+            Assert.Equal(2, EventProcessorCheckpointHelper.GetLease("other", "hub", "$Default", "0").SequenceNumber);
+            Assert.Single(Directory.GetFiles(directory));
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ExplicitGroupRemovalSurvivesUnrelatedChangesWithoutPruningEmptyGroups(bool reloadFirst)
+        {
+            const string ns = "sample";
+            var deleted = Item(ns, ("0", 1, "10"));
+            var empty = Item(ns);
+            empty.ConsumerGroup = "empty";
+            var last = Item(ns, ("0", 1, "10"));
+            last.ConsumerGroup = "last";
+            var retained = Item(ns);
+            retained.ConsumerGroup = "retained";
+            void External(int sequence) => File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[]
+                { retained, deleted, empty, last, Item("other", ("0", sequence, "external")) }));
+
+            External(1);
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            EventProcessorCheckpointHelper.SetLease(ns, "hub", "$Default", null);
+            EventProcessorCheckpointHelper.SetLease(ns, "hub", "empty", null);
+            EventProcessorCheckpointHelper.SetLease(ns, "hub", "last", "0", null);
+            EventProcessorCheckpointHelper.SetLease(ns, "hub", "created", new Dictionary<string, Lease>());
+            External(2);
+            if (reloadFirst)
+            {
+                EventProcessorCheckpointHelper.ReadCheckpoints();
+                Assert.Null(EventProcessorCheckpointHelper.GetLease(ns, "hub", "$Default"));
+                Assert.Null(EventProcessorCheckpointHelper.GetLease(ns, "hub", "empty"));
+                External(3);
+            }
+
+            EventProcessorCheckpointHelper.WriteCheckpoints();
+            var saved = JsonConvert.DeserializeObject<List<EventProcessorCheckpointInfo>>(File.ReadAllText(FilePath));
+            Assert.Equal(new[] { "created", "last", "retained" }, saved.Where(item => item.Namespace == ns)
+                .Select(item => item.ConsumerGroup).OrderBy(name => name, StringComparer.Ordinal));
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            Assert.Null(EventProcessorCheckpointHelper.GetLease(ns, "hub", "$Default"));
+            Assert.Null(EventProcessorCheckpointHelper.GetLease(ns, "hub", "empty"));
+            Assert.Empty(EventProcessorCheckpointHelper.GetLease(ns, "hub", "last"));
+            Assert.Empty(EventProcessorCheckpointHelper.GetLease(ns, "hub", "retained"));
+            Assert.Empty(EventProcessorCheckpointHelper.GetLease(ns, "hub", "created"));
+            Assert.Equal(reloadFirst ? 3 : 2, EventProcessorCheckpointHelper.GetLease("other", "hub", "$Default", "0").SequenceNumber);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void GroupRemovalKeepsExternalAdditionsAndRejectsConflictingChanges(bool conflict)
+        {
+            const string ns = "sample";
+            File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[] { Item(ns, ("0", 1, "10")) }));
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            EventProcessorCheckpointHelper.SetLease(ns, "hub", "$Default", null);
+            var external = Item(ns, ("0", 1, conflict ? "changed" : "10"), ("1", 2, "added"));
+            File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[] { external }));
+
+            if (conflict)
+            {
+                Assert.Throws<IOException>(EventProcessorCheckpointHelper.WriteCheckpoints);
+                Assert.Throws<IOException>(EventProcessorCheckpointHelper.ReadCheckpoints);
+                Assert.Throws<IOException>(EventProcessorCheckpointHelper.WriteCheckpoints);
+                Assert.Null(EventProcessorCheckpointHelper.GetLease(ns, "hub", "$Default"));
+            }
+            else
+            {
+                EventProcessorCheckpointHelper.WriteCheckpoints();
+                EventProcessorCheckpointHelper.ReadCheckpoints();
+                Assert.Equal("added", Assert.Single(EventProcessorCheckpointHelper.GetLease(ns, "hub", "$Default")).Value.Offset);
+            }
+
+            var saved = Assert.Single(JsonConvert.DeserializeObject<List<EventProcessorCheckpointInfo>>(File.ReadAllText(FilePath)));
+            Assert.Equal("added", saved.Leases["1"].Offset);
+            if (conflict) Assert.Equal("changed", saved.Leases["0"].Offset);
+            else Assert.False(saved.Leases.ContainsKey("0"));
+        }
+
+        [Fact]
+        public void ReloadKeepsUnsavedEditsAdditionsAndRemovalsAcrossIndependentDiskChanges()
+        {
+            const string ns = "sample";
+            void External(int other) => File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[]
+            {
+                Item(ns, ("0", 1, "base"), ("1", 1, "remove"), ("2", other, other.ToString()))
+            }));
+            Dictionary<string, Lease> Local() => EventProcessorCheckpointHelper.GetLease(ns, "hub", "$Default");
+
+            External(1);
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            Local()["0"].Offset = "pending";
+            EventProcessorCheckpointHelper.SetLease(ns, "hub", "$Default", "1", null);
+            EventProcessorCheckpointHelper.SetLease(ns, "hub", "$Default", "3", new Lease { PartitionId = "3", Offset = "added" });
+            External(2);
+            var before = File.ReadAllBytes(FilePath);
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            Assert.Equal(before, File.ReadAllBytes(FilePath));
+            Assert.Equal("pending", Local()["0"].Offset);
+            Assert.False(Local().ContainsKey("1"));
+            Assert.Equal("2", Local()["2"].Offset);
+            Assert.Equal("added", Local()["3"].Offset);
+
+            External(3);
+            EventProcessorCheckpointHelper.WriteCheckpoints();
+            var saved = Assert.Single(JsonConvert.DeserializeObject<List<EventProcessorCheckpointInfo>>(File.ReadAllText(FilePath))).Leases;
+            Assert.Equal("pending", saved["0"].Offset);
+            Assert.False(saved.ContainsKey("1"));
+            Assert.Equal("3", saved["2"].Offset);
+            Assert.Equal("added", saved["3"].Offset);
+        }
+
+        [Fact]
+        public void ReloadRefusesConflictsAndKeepsTheOriginalComparisonAfterAReadFailure()
+        {
+            void External(string offset) => File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[]
+                { Item("sample", ("0", 1, offset)) }));
+            Lease Local() => EventProcessorCheckpointHelper.GetLease("sample", "hub", "$Default", "0");
+            External("base");
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            Local().Offset = "pending";
+            File.WriteAllText(FilePath, "invalid");
+            Assert.ThrowsAny<JsonException>(EventProcessorCheckpointHelper.ReadCheckpoints);
+            Assert.Equal("pending", Local().Offset);
+            EventProcessorCheckpointHelper.WriteCheckpoints();
+            Assert.Equal("invalid", File.ReadAllText(FilePath));
+
+            External("base");
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            Assert.Equal("pending", Local().Offset);
+            External("different");
+            var before = File.ReadAllBytes(FilePath);
+            Assert.Throws<IOException>(EventProcessorCheckpointHelper.ReadCheckpoints);
+            Assert.Throws<IOException>(EventProcessorCheckpointHelper.WriteCheckpoints);
+            Assert.Equal("pending", Local().Offset);
+            Assert.Equal(before, File.ReadAllBytes(FilePath));
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void FailedAdvanceRestoresOnlyThePriorPositionBeforeTheNextRead(bool existing)
+        {
+            const string ns = "sample";
+            if (existing) File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[] { Item(ns, ("0", 1, "10")) }));
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            EventProcessorCheckpointHelper.SetLease(ns, "hub", "$Default", "1", new Lease { PartitionId = "1", Offset = "pending" });
+            var next = new Lease { PartitionId = "0", Offset = "20", SequenceNumber = 2 };
+            var backup = FilePath + ".backup";
+            if (existing) File.Move(FilePath, backup);
+            Directory.CreateDirectory(FilePath);
+            Assert.Throws<IOException>(() => EventProcessorCheckpointHelper.WriteCheckpoint(ns, "hub", "$Default", next));
+            Directory.Delete(FilePath);
+            if (existing) File.Move(backup, FilePath);
+
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            var leases = EventProcessorCheckpointHelper.GetLease(ns, "hub", "$Default");
+            Assert.Equal("pending", leases["1"].Offset);
+            if (existing) Assert.Equal("10", leases["0"].Offset);
+            else Assert.False(leases.ContainsKey("0"));
+            EventProcessorCheckpointHelper.WriteCheckpoint(ns, "hub", "$Default", next);
+            var saved = Assert.Single(JsonConvert.DeserializeObject<List<EventProcessorCheckpointInfo>>(File.ReadAllText(FilePath))).Leases;
+            Assert.Equal("20", saved["0"].Offset);
+            Assert.Equal("pending", saved["1"].Offset);
+        }
+
+        [Fact]
+        public void FailedFirstAdvanceDropsOnlyTheNewGroupBeforeALaterSave()
+        {
+            const string ns = "sample";
+            File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[] { Item(ns) }));
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            var empty = EventProcessorCheckpointHelper.GetLease(ns, "hub", "$Default");
+            Assert.Empty(empty);
+            EventProcessorCheckpointHelper.SetLease(ns, "hub", "other", "1", new Lease { PartitionId = "1", Offset = "pending" });
+
+            var backup = FilePath + ".backup";
+            File.Move(FilePath, backup);
+            Directory.CreateDirectory(FilePath);
+            foreach (var group in new[] { "$Default", "new" })
+            {
+                var next = new Lease { PartitionId = "0", Offset = "20", SequenceNumber = 2 };
+                Assert.Throws<IOException>(() => EventProcessorCheckpointHelper.WriteCheckpoint(ns, "hub", group, next));
+            }
+            Directory.Delete(FilePath);
+            File.Move(backup, FilePath);
+
+            // A reload could discard an empty group and hide the failed rollback.
+            var failedGroup = EventProcessorCheckpointHelper.GetLease(ns, "hub", "new");
+            Assert.Same(empty, EventProcessorCheckpointHelper.GetLease(ns, "hub", "$Default"));
+            EventProcessorCheckpointHelper.WriteCheckpoints();
+            var saved = JsonConvert.DeserializeObject<List<EventProcessorCheckpointInfo>>(File.ReadAllText(FilePath))
+                .ToDictionary(item => item.ConsumerGroup);
+            Assert.Empty(saved["$Default"].Leases);
+            Assert.Equal("pending", saved["other"].Leases["1"].Offset);
+            Assert.False(saved.ContainsKey("new"));
+            Assert.Null(failedGroup);
+        }
+
+        [Fact]
+        public async System.Threading.Tasks.Task CheckpointFileWriteFailureIsReportedToTheClosingCaller()
+        {
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            EventProcessorCheckpointHelper.SetLease("sample", "hub", "$Default", "0",
+                new Lease { PartitionId = "0", Offset = "10" });
+            Directory.CreateDirectory(FilePath);
+            Assert.Throws<IOException>(EventProcessorCheckpointHelper.WriteCheckpoints);
+
+            var coordinator = new ListenerShutdownCoordinator();
+            Exception reported = null;
+            await coordinator.StopAndPersistAsync(EventProcessorCheckpointHelper.WriteCheckpoints, error => reported = error);
+            Assert.IsType<IOException>(reported);
+            Assert.True(coordinator.CanClose);
+            Assert.True(Directory.Exists(FilePath));
+        }
+
+        [Fact]
+        public void WaitingForAnotherWriterAllowsLeaseUpdatesAndSavesThemWithExternalChanges()
+        {
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            EventProcessorCheckpointHelper.SetLease("sample", "hub", "$Default", "0",
+                new Lease { PartitionId = "0", Offset = "10" });
+            Exception failure = null;
+            var writer = new Thread(() =>
+            {
+                try { EventProcessorCheckpointHelper.WriteCheckpoints(); }
+                catch (Exception error) { failure = error; }
+            }) { IsBackground = true };
+
+            var held = new FileStream(FilePath + ".lock", FileMode.CreateNew, FileAccess.ReadWrite,
+                FileShare.None, 1, FileOptions.DeleteOnClose);
+            writer.Start();
+            try
+            {
+                // Wait for the writer to enter its retry sleep while this process owns the file.
+                Assert.True(SpinWait.SpinUntil(() => (writer.ThreadState & ThreadState.WaitSleepJoin) != 0,
+                    TimeSpan.FromSeconds(3)));
+                Assert.True(Monitor.TryEnter(Map), "The writer blocked lease updates while waiting for the file.");
+                try
+                {
+                    Assert.Equal("10", EventProcessorCheckpointHelper.GetLease("sample", "hub", "$Default", "0").Offset);
+                    EventProcessorCheckpointHelper.SetLease("sample", "hub", "$Default", "1",
+                        new Lease { PartitionId = "1", Offset = "20" });
+                }
+                finally { Monitor.Exit(Map); }
+                File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[] { Item("sample", ("2", 3, "30")) }));
+            }
+            finally
+            {
+                held.Dispose();
+                Assert.True(writer.Join(TimeSpan.FromSeconds(5)));
+            }
+
+            Assert.Null(failure);
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            var leases = EventProcessorCheckpointHelper.GetLease("sample", "hub", "$Default");
+            Assert.Equal("10", leases["0"].Offset);
+            Assert.Equal("20", leases["1"].Offset);
+            Assert.Equal("30", leases["2"].Offset);
+            Assert.Single(Directory.GetFiles(directory));
+        }
+
+        [Fact]
+        public void FileCreatedBetweenReadAndSaveMergesDistinctGroupsAndPreservesUnreadableReplacement()
+        {
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            EventProcessorCheckpointHelper.SetLease("sample", "hub", "new", "1",
+                new Lease { PartitionId = "1", Offset = "3" });
+            // Stage the other writer's completed creation after our missing-file read, before our save.
+            File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[] { Item("sample", ("1", 1, "1")) }));
+            EventProcessorCheckpointHelper.WriteCheckpoints();
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            Assert.Equal("3", EventProcessorCheckpointHelper.GetLease("sample", "hub", "new", "1").Offset);
+            Assert.Equal("1", EventProcessorCheckpointHelper.GetLease("sample", "hub", "$Default", "1").Offset);
+            File.WriteAllText(FilePath, "invalid private data");
+            var error = Assert.Throws<IOException>(() => EventProcessorCheckpointHelper.WriteCheckpoints());
+            Assert.DoesNotContain("private", error.Message);
+            Assert.Equal("invalid private data", File.ReadAllText(FilePath));
         }
 
         private static EventProcessorCheckpointInfo Item(string identity, params (string partition, long sequence, string offset)[] leases) =>
