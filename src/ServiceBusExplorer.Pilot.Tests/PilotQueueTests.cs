@@ -145,6 +145,22 @@ public sealed class PilotQueueTests
     });
 
     [Fact]
+    public async Task EntraQueueDiscoveryDeadlineReportsDedicatedTimeout()
+    {
+        using var caller = new CancellationTokenSource();
+        var catalog = new EntraCatalog(abandon: true);
+        await using var connection = new DesktopServiceBusConnection(new Broker(), catalog);
+        var discovery = DesktopEntraConnection.DiscoverQueuesAsync(connection, TimeSpan.FromMilliseconds(250), caller.Token);
+
+        var error = await Assert.ThrowsAsync<DesktopEntraConnection.DiscoveryTimeoutException>(
+            () => discovery.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.Equal("Microsoft Entra sign-in or queue discovery timed out. Connect again to retry.", error.Message);
+        Assert.True(catalog.RequestToken.IsCancellationRequested);
+        Assert.False(caller.IsCancellationRequested);
+    }
+
+    [Fact]
     public async Task EntraQueueDiscoveryPropagatesCallerCancellationInsteadOfReportingATimeout()
     {
         using var caller = new CancellationTokenSource();
