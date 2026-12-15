@@ -16,7 +16,7 @@
   </PropertyGroup>
   <ItemGroup>
 
-    <PackageReference Include="Microsoft.Azure.NotificationHubs" Condition="'$(IsDesktopPilot)' != 'true'" />
+    <PackageReference Include="Microsoft.Azure.NotificationHubs" />
 
     <PackageReference Include="Azure.Identity" />
 
