@@ -139,7 +139,7 @@ namespace ServiceBusExplorer.Forms
                 LogicalToDeviceUnits(16), 0);
             propertiesDataGridView.Dock = DockStyle.Fill;
             propertiesDataGridView.BringToFront(); // Reserve the bottom-docked legend before filling the panel.
-            propertiesDataGridView.Resize += (_, _) => AlignFooterControlsWithPropertiesGrid();
+            propertiesDataGridView.Resize += (sender, args) => AlignFooterControlsWithPropertiesGrid();
             AlignFooterControlsWithPropertiesGrid();
 
             chkAutoindent.Anchor = AnchorStyles.Top | AnchorStyles.Left;
