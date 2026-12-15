@@ -304,9 +304,15 @@ public sealed class PilotQueueTests
         finally
         {
             discovery.TrySetResult(Array.Empty<string>());
-            await switching.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
-            child.Close();
-            await CloseAsync(main);
+            try
+            {
+                await switching.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            }
+            finally
+            {
+                child.Close();
+                await CloseAsync(main, CancellationToken.None);
+            }
         }
 
         void AssertNoPrompt(string choice)
@@ -1372,8 +1378,14 @@ public sealed class PilotQueueTests
         finally
         {
             discovery.TrySetResult(Array.Empty<string>());
-            await switching.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
-            await CloseAsync(main);
+            try
+            {
+                await switching.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
+            }
+            finally
+            {
+                await CloseAsync(main, CancellationToken.None);
+            }
         }
         Assert.False(secondConnectionStarted);
         Assert.Contains("A connection change is already in progress. Wait for it to finish before connecting again.", log);
@@ -1436,12 +1448,12 @@ public sealed class PilotQueueTests
         return (window, Assert.IsType<ListenerControl>(Assert.Single(window.Controls)));
     }
 
-    private static async Task CloseAsync(Form form)
+    private static async Task CloseAsync(Form form, CancellationToken? cancellationToken = null)
     {
         var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         form.FormClosed += (_, _) => closed.TrySetResult();
         form.Close();
-        await closed.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        await closed.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken ?? TestContext.Current.CancellationToken);
     }
 
     private static Task OnDesktopThread(Func<Task> action)
@@ -1472,7 +1484,7 @@ public sealed class PilotQueueTests
         }) { IsBackground = true };
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
-        return completion.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        return completion.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellation);
     }
 
     private static SubscriptionProperties Subscription(string topic, string name, bool requiresSession = false) =>
