@@ -584,25 +584,34 @@ public sealed class PilotQueueTests
         var previous = new Broker();
         var replacement = new Broker("next.servicebus.windows.net");
         var finishPeek = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        previous.Receiver.PeekGate = () => finishPeek.Task;
+        var cancellation = TestContext.Current.CancellationToken;
+        // Simulate a receiver that outlives namespace cancellation, but not test cancellation.
+        previous.Receiver.PeekGate = () => finishPeek.Task.WaitAsync(cancellation);
         main.Show();
         await ConnectAsync(main, previous, new SubscriptionCatalog());
         var tree = Find<TreeView>(main, "serviceBusTreeView");
         tree.SelectedNode = ExpandTopic(tree, "orders").Nodes["shared"];
         var peek = main.PeekMessageAsync();
-        Assert.Equal(1, previous.Receiver.Peeks);
 
-        var switching = ConnectAsync(main, replacement, new SubscriptionCatalog());
-        Assert.False(previous.Disposed);
-        Assert.Equal(replacement.FullyQualifiedNamespace, tree.Nodes[0].Text);
-        await main.PeekMessageAsync();
-        Assert.Equal(0, replacement.LinksOpened);
-        tree.SelectedNode = ExpandTopic(tree, "orders").Nodes["shared"];
-        finishPeek.SetResult();
-        await Task.WhenAll(switching, peek);
+        Task switching;
+        try
+        {
+            Assert.Equal(1, previous.Receiver.Peeks);
+            switching = ConnectAsync(main, replacement, new SubscriptionCatalog());
+            Assert.False(previous.Disposed);
+            Assert.Equal(replacement.FullyQualifiedNamespace, tree.Nodes[0].Text);
+            await main.PeekMessageAsync().WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+            Assert.Equal(0, replacement.LinksOpened);
+            tree.SelectedNode = ExpandTopic(tree, "orders").Nodes["shared"];
+        }
+        finally
+        {
+            finishPeek.TrySetResult();
+        }
+        await Task.WhenAll(switching, peek).WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         Assert.True(previous.Disposed);
         Assert.Empty(main.OwnedForms);
-        await main.PeekMessageAsync();
+        await main.PeekMessageAsync().WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         Assert.Equal(("orders", "shared"), Assert.Single(replacement.Subscriptions));
         Assert.Equal(1, previous.LinksOpened);
         Assert.Single(main.OwnedForms).Close();
@@ -1154,15 +1163,24 @@ public sealed class PilotQueueTests
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         if (blockValidation) catalog.ValidationGate = gate.Task;
         else chosen.SettlementGate = gate.Task;
-        list.SelectedIndex = 1;
-        Find<Button>(window, "complete").PerformClick();
-        if (!blockValidation) await chosen.Settling.Task;
-        var closing = listener.ShutdownAsync();
-        await pending;
-        Assert.False(closing.IsCompleted);
-        Assert.False(processor.Closed);
-        gate.SetResult();
-        await closing;
+        var cancellation = TestContext.Current.CancellationToken;
+        Task closing;
+        try
+        {
+            list.SelectedIndex = 1;
+            Find<Button>(window, "complete").PerformClick();
+            if (!blockValidation)
+                await chosen.Settling.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+            closing = listener.ShutdownAsync();
+            await pending.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+            Assert.False(closing.IsCompleted);
+            Assert.False(processor.Closed);
+        }
+        finally
+        {
+            gate.TrySetResult();
+        }
+        await closing.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
         Assert.True(processor.Closed);
         Assert.Equal(0, other.Completions);
         Assert.Equal(1, chosen.Completions);
