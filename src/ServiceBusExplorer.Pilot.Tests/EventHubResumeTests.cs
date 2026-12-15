@@ -141,6 +141,53 @@ public class EventHubResumeTests
     }
 
     [Fact]
+    public async Task EventHubAuthorizationFailureEscapesTheFileAccessBoundary()
+    {
+        using var file = new IsolatedCheckpoints();
+        var denied = new UnauthorizedAccessException("private service details");
+        await using var consumer = new OfflineConsumer { ReadFailure = denied };
+        var error = await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            DesktopEventHubReader.ReadAsync(consumer, "0", 1, _ => throw new InvalidOperationException()));
+        Assert.Same(denied, error);
+        Assert.False(File.Exists(file.Path));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LocalDenialRetainsCauseWithoutExposingTheCheckpointPath(bool onSave)
+    {
+        using var file = new IsolatedCheckpoints();
+        await using var consumer = new OfflineConsumer();
+        // On Windows a directory refuses FileStream.Open and a read-only file refuses replacement.
+        if (onSave)
+        {
+            File.WriteAllText(file.Path, "[]");
+            File.SetAttributes(file.Path, FileAttributes.ReadOnly);
+        }
+        else Directory.CreateDirectory(file.Path);
+
+        var processed = false;
+        try
+        {
+            var error = await Assert.ThrowsAsync<IOException>(() =>
+                DesktopEventHubReader.ReadAsync(consumer, "0", 1, _ =>
+                {
+                    processed = true;
+                    return Task.CompletedTask;
+                }));
+            Assert.Equal(onSave, processed);
+            Assert.IsType<UnauthorizedAccessException>(error.InnerException);
+            Assert.DoesNotContain(file.Path, error.Message);
+            if (onSave) Assert.Equal("[]", File.ReadAllText(file.Path));
+        }
+        finally
+        {
+            if (onSave) File.SetAttributes(file.Path, FileAttributes.Normal);
+        }
+    }
+
+    [Fact]
     public async Task NestedReadReturnsBeforeOuterCallbackFinishes()
     {
         using var file = new IsolatedCheckpoints();
@@ -240,6 +287,7 @@ public class EventHubResumeTests
     private sealed class OfflineConsumer : EventHubConsumerClient
     {
         internal EventPosition Start;
+        internal Exception ReadFailure { get; init; }
         public OfflineConsumer() : base("group",
             "Endpoint=sb://offline.servicebus.windows.net/;SharedAccessKeyName=fixture;SharedAccessKey=fixture", "hub") { }
 
@@ -248,6 +296,7 @@ public class EventHubResumeTests
         {
             Start = startingPosition;
             await Task.Yield();
+            if (ReadFailure != null) throw ReadFailure;
             cancellationToken.ThrowIfCancellationRequested();
             yield return new PartitionEvent(EventHubsModelFactory.PartitionContext(partitionId, default),
                 EventHubsModelFactory.EventData(new BinaryData("sample"), sequenceNumber: 1, offsetString: "10"));

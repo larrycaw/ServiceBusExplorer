@@ -645,6 +645,21 @@ public sealed class PilotQueueTests
     });
 
     [Fact]
+    public Task CheckpointMenuDistinguishesEventHubDenialFromLocalFileFailure() => OnDesktopThread(async () =>
+    {
+        using var main = new MainForm(null, (_, _, _, _, _, _, _, _) =>
+            Task.FromException<int>(new UnauthorizedAccessException("private service details")));
+        main.Show();
+        await DriveCheckpointMenuAsync(main, null);
+        var log = Find<ListBox>(main, "lstLog").Items.Cast<string>().ToArray();
+        Assert.Contains("Event Hub access denied", log.Last());
+        Assert.Contains("Listen", log.Last());
+        Assert.DoesNotContain("file", log.Last(), StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(log, line => line.Contains("private") || line.Contains(NamespaceSas));
+        await CloseAsync(main);
+    });
+
+    [Fact]
     public Task CheckpointMenuReportsSafeRecoveryAfterSaveConflict() => OnDesktopThread(async () =>
     {
         var attempts = 0;

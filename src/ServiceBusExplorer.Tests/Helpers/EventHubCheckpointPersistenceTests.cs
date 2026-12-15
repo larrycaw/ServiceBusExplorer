@@ -3,7 +3,11 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using EventHubsModelFactory = Azure.Messaging.EventHubs.EventHubsModelFactory;
 using Microsoft.ServiceBus.Messaging;
 using Newtonsoft.Json;
 using ServiceBusExplorer.Controls;
@@ -112,6 +116,7 @@ namespace ServiceBusExplorer.Tests.Helpers
             await EventProcessorCheckpointHelper.CheckpointAsync("synthetic", "hub", "$Default", lease, "5");
             Assert.Equal("5", EventProcessorCheckpointHelper.GetLease("synthetic", "hub", "$Default", "0").Offset);
             EventProcessorCheckpointHelper.WriteCheckpoints();
+            Assert.Throws<IOException>(EventProcessorCheckpointHelper.WriteCheckpointsOnClose);
             if (existingFile) Assert.Equal("untouched synthetic file", File.ReadAllText(FilePath));
             else Assert.False(File.Exists(FilePath));
             Assert.False((bool)Field("canWriteCheckpoints").GetValue(null));
@@ -458,6 +463,265 @@ namespace ServiceBusExplorer.Tests.Helpers
                 Assert.Single(status));
             Assert.Equal("local", Get("0").Offset);
             Assert.Equal("pending", Get("1").Offset);
+        }
+
+        [Fact]
+        public void TreeListenerRequiresConfirmationForTheLegacyPartition() => RunSta(() =>
+        {
+            var helper = new ServiceBusHelper((_, __) => { }) { NamespaceUri = new Uri("sb://" + OfflineMetadata.Host) };
+            typeof(ServiceBusHelper).GetProperty(nameof(ServiceBusHelper.Namespace)).SetValue(helper, "sample");
+            using var listener = new PartitionListenerControl((_, __) => { }, null, null, helper,
+                new ConsumerGroupDescription("hub", "$Default"),
+                new[] { new PartitionDescription("hub", "0"), new PartitionDescription("hub", "1") },
+                new OfflineMetadata());
+            CheckListenerIdentity(listener, iotHub: false);
+        });
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void DirectListenerUsesConnectionKindForLegacyConfirmation(bool iotHub) => RunSta(() =>
+        {
+            // Both direct dialogs supply an Event Hubs-compatible endpoint. The flag must reach the listener.
+            using var form = new ContainerForm(null, OfflineMetadata.Connection, "hub", "$Default", iotHub, new OfflineMetadata());
+            _ = form.Handle;
+            try
+            {
+                var listener = Assert.IsType<PartitionListenerControl>(
+                    Assert.Single(form.Controls.Find("PartitionListenerControl", true)));
+                CheckListenerIdentity(listener, iotHub);
+            }
+            finally { form.Close(); }
+        });
+
+        private void CheckListenerIdentity(PartitionListenerControl listener, bool iotHub)
+        {
+            File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[]
+            {
+                Item("sample", ("0", 9, "90"), ("1", 4, "40")),
+                Item(OfflineMetadata.Host, ("0", 2, "20"))
+            }));
+            var before = File.ReadAllBytes(FilePath);
+            var prompts = new List<string>();
+            var messages = new List<string>();
+            IReadOnlyDictionary<string, string> Resolve(bool accept) =>
+                listener.ResolveListenerCheckpoints(question => { prompts.Add(question); return accept; },
+                    messages.Add, refreshFromFile: true);
+
+            if (!iotHub)
+            {
+                Assert.Null(Resolve(false));
+                Assert.Contains("No reader started", Assert.Single(messages));
+                messages.Clear();
+                prompts.Clear();
+            }
+            var keys = Resolve(true);
+            Assert.Equal(OfflineMetadata.Host, keys["0"]); // Exact host wins even over a newer short key.
+            Assert.Equal(iotHub ? OfflineMetadata.Host : "sample", keys["1"]);
+            if (iotHub) Assert.Empty(prompts);
+            else
+            {
+                var question = Assert.Single(prompts);
+                Assert.Contains(OfflineMetadata.Host + "/hub", question);
+                Assert.Contains("partitions 1)", question);
+            }
+            Assert.Empty(messages);
+            Assert.Equal(before, File.ReadAllBytes(FilePath));
+        }
+
+        private sealed class OfflineMetadata : Azure.Messaging.EventHubs.Consumer.EventHubConsumerClient
+        {
+            internal const string Host = "sample.servicebus.windows.net";
+            internal const string Connection = "Endpoint=sb://" + Host + "/;SharedAccessKeyName=fixture;SharedAccessKey=fixture";
+            public OfflineMetadata() : base("$Default", Connection, "hub") { }
+
+            public override Task<Azure.Messaging.EventHubs.EventHubProperties> GetEventHubPropertiesAsync(
+                CancellationToken cancellationToken = default) =>
+                Task.FromResult(EventHubsModelFactory.EventHubProperties("hub", DateTimeOffset.UtcNow, new[] { "0", "1" }));
+
+            public override Task<Azure.Messaging.EventHubs.PartitionProperties> GetPartitionPropertiesAsync(
+                string partitionId, CancellationToken cancellationToken = default) =>
+                Task.FromResult(EventHubsModelFactory.PartitionProperties("hub", partitionId, false, 0, 1, "1", DateTimeOffset.UtcNow));
+        }
+
+        [Fact]
+        public void CloseAfterFailedRefreshRefusesToRecreateTheMissingFile()
+        {
+            // A new partition has no conflicting prior lease. The missing file itself must prevent saving.
+            WriteExternal("base", "old");
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            EventProcessorCheckpointHelper.SetLease("sample", "hub", "$Default", "2",
+                new Lease { PartitionId = "2", Offset = "pending" });
+            using (File.Open(FilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                Assert.Throws<IOException>(EventProcessorCheckpointHelper.ReadCheckpoints);
+            File.Delete(FilePath);
+            Assert.Throws<IOException>(EventProcessorCheckpointHelper.WriteCheckpointsOnClose);
+            Assert.False(File.Exists(FilePath));
+            Assert.Equal("pending", EventProcessorCheckpointHelper.GetLease("sample", "hub", "$Default", "2").Offset);
+        }
+
+        [Fact]
+        public void CanceledCloseKeepsTheMainFormLogPumpRunning()
+        {
+            WithMainForm(form =>
+            {
+                var prompts = new List<string>();
+                form.CheckpointDiscardConfirmation = question => { prompts.Add(question); return false; };
+                var log = Assert.IsType<ListBox>(Assert.Single(form.Controls.Find("lstLog", true)));
+                var write = typeof(MainForm).GetMethod("WriteToLog", BindingFlags.NonPublic | BindingFlags.Instance);
+                void Queue(string message) => write.Invoke(form, new object[] { message, true });
+
+                Queue("before close");
+                PumpUntil(() => log.Items.Cast<string>().Any(line => line.Contains("before close")));
+                using (LockAfterFailedRefresh())
+                {
+                    form.Close();
+                    Assert.False(form.IsDisposed);
+                    Assert.True(form.Enabled);
+                    Assert.Single(prompts);
+                    // An already waiting TryTake could deliver one last entry even after cancellation.
+                    Queue("after cancel 1");
+                    Queue("after cancel 2");
+                    PumpUntil(() => log.Items.Cast<string>().Any(line => line.Contains("after cancel 2")));
+                    Assert.Contains(log.Items.Cast<string>(), line => line.Contains("after cancel 1"));
+                    Assert.DoesNotContain(log.Items.Cast<string>(), line => line.Contains(FilePath));
+                }
+            });
+        }
+
+        [Fact]
+        public void RetryCloseReconcilesRepairedFileWithoutLosingPendingOrExternalChanges()
+        {
+            WithMainForm(form =>
+            {
+                var prompts = new List<string>();
+                form.CheckpointDiscardConfirmation = question => { prompts.Add(question); return false; };
+                void AssertVeto(int count)
+                {
+                    form.Close();
+                    Assert.False(form.IsDisposed);
+                    Assert.True(form.Enabled);
+                    Assert.False(ListenerShutdownCoordinator.Shared.CanClose);
+                    Assert.Equal(count, prompts.Count);
+                    Assert.Equal("pending", EventProcessorCheckpointHelper.GetLease("sample", "hub", "$Default", "0").Offset);
+                }
+
+                using (LockAfterFailedRefresh()) AssertVeto(1);
+
+                // Recovered access alone cannot authorize overwriting another session's change.
+                WriteExternal("private-conflict", "external");
+                var before = File.ReadAllBytes(FilePath);
+                AssertVeto(2);
+                Assert.Equal(before, File.ReadAllBytes(FilePath));
+                Assert.Contains("changed", prompts[1]);
+                Assert.DoesNotContain("private-conflict", prompts[1]);
+
+                WriteExternal("base", "external");
+                form.Close(); // No explicit refresh or listener restart.
+                Assert.Equal(2, prompts.Count);
+                PumpUntil(() => form.IsDisposed);
+                var saved = Assert.Single(JsonConvert.DeserializeObject<List<EventProcessorCheckpointInfo>>(
+                    File.ReadAllText(FilePath))).Leases;
+                Assert.Equal("pending", saved["0"].Offset);
+                Assert.Equal("external", saved["1"].Offset);
+            });
+        }
+
+        [Fact]
+        public void CloseRetainsFileFailureCauseButOffersOnlySafeRecoveryGuidance()
+        {
+            WithMainForm(form =>
+            {
+                var prompts = new List<string>();
+                form.CheckpointDiscardConfirmation = question => { prompts.Add(question); return false; };
+                using (LockAfterFailedRefresh())
+                {
+                    var persist = typeof(MainForm).GetMethod("PersistOnClose", BindingFlags.NonPublic | BindingFlags.Instance);
+                    var error = Assert.Throws<TargetInvocationException>(() => persist.Invoke(form, null));
+                    var failure = Assert.IsType<IOException>(error.InnerException);
+                    var cause = Assert.IsType<IOException>(failure.InnerException);
+                    Assert.Equal(32, cause.HResult & 0xffff); // ERROR_SHARING_VIOLATION
+                    Assert.DoesNotContain(FilePath, failure.Message);
+                    form.Close();
+                    var prompt = Assert.Single(prompts);
+                    Assert.Contains("locked", prompt, StringComparison.OrdinalIgnoreCase);
+                    Assert.DoesNotContain(FilePath, prompt);
+                    Assert.DoesNotContain(cause.Message, prompt);
+
+                    var shutdown = new FormClosingEventArgs(System.Windows.Forms.CloseReason.WindowsShutDown, false);
+                    typeof(MainForm).GetMethod("MainForm_FormClosing", BindingFlags.NonPublic | BindingFlags.Instance)
+                        .Invoke(form, new object[] { form, shutdown });
+                    Assert.False(shutdown.Cancel);
+                    Assert.Single(prompts);
+                    var log = Assert.IsType<ListBox>(Assert.Single(form.Controls.Find("lstLog", true)));
+                    var last = log.Items.Cast<string>().Last();
+                    Assert.Contains(failure.Message, last);
+                    Assert.DoesNotContain(FilePath, last);
+                    Assert.DoesNotContain(cause.Message, last);
+                }
+            });
+        }
+
+        private void WriteExternal(string local, string other) => File.WriteAllText(FilePath,
+            JsonConvert.SerializeObject(new[] { Item("sample", ("0", 1, local), ("1", 1, other)) }));
+
+        private FileStream LockAfterFailedRefresh()
+        {
+            WriteExternal("base", "old");
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            EventProcessorCheckpointHelper.GetLease("sample", "hub", "$Default", "0").Offset = "pending";
+            var held = File.Open(FilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            try
+            {
+                Assert.Throws<IOException>(EventProcessorCheckpointHelper.ReadCheckpoints);
+                return held;
+            }
+            catch { held.Dispose(); throw; }
+        }
+
+        private static void WithMainForm(Action<MainForm> test) => RunSta(() =>
+        {
+            const BindingFlags instance = BindingFlags.NonPublic | BindingFlags.Instance;
+            var singleton = typeof(MainForm).GetField("mainSingletonMainForm", BindingFlags.NonPublic | BindingFlags.Static);
+            var previous = singleton.GetValue(null);
+            var task = typeof(ListenerShutdownCoordinator).GetField("closeTask", instance);
+            var coordinator = ListenerShutdownCoordinator.Shared;
+            var previousTask = task.GetValue(coordinator);
+            try
+            {
+                task.SetValue(coordinator, null);
+                // The desktop constructor wires FormClosing without loading saved profiles.
+                using var form = (MainForm)Activator.CreateInstance(typeof(MainForm), nonPublic: true);
+                typeof(MainForm).GetField("saveMessageToFile", instance).SetValue(form, false);
+                typeof(MainForm).GetField("savePropertiesToFile", instance).SetValue(form, false);
+                _ = form.Handle;
+                typeof(MainForm).GetMethod("StartLog", instance).Invoke(form, null);
+                try { test(form); }
+                finally { typeof(MainForm).GetMethod("StopLog", instance).Invoke(form, null); }
+            }
+            finally
+            {
+                task.SetValue(coordinator, previousTask);
+                singleton.SetValue(null, previous);
+            }
+        });
+
+        private static void PumpUntil(Func<bool> done) =>
+            Assert.True(SpinWait.SpinUntil(() => { Application.DoEvents(); return done(); }, TimeSpan.FromSeconds(5)),
+                "The expected form or log update did not arrive.");
+
+        private static void RunSta(Action action)
+        {
+            Exception error = null;
+            var thread = new Thread(() =>
+            {
+                try { action(); }
+                catch (Exception ex) { error = ex; }
+            }) { IsBackground = true };
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            Assert.True(thread.Join(TimeSpan.FromSeconds(20)), "The desktop test did not finish.");
+            if (error != null) ExceptionDispatchInfo.Capture(error).Throw();
         }
 
         [Fact]

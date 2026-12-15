@@ -7157,6 +7157,8 @@ namespace ServiceBusExplorer.Forms
             }
         }
 
+        internal Func<string, bool> CheckpointDiscardConfirmation { private get; set; }
+
         private async void MainForm_FormClosing(object sender, FormClosingEventArgs e)
         {
             if (e.CloseReason == System.Windows.Forms.CloseReason.WindowsShutDown || e.CloseReason == System.Windows.Forms.CloseReason.TaskManagerClosing)
@@ -7174,9 +7176,8 @@ namespace ServiceBusExplorer.Forms
             try
             {
                 CancelOperationsOnClose();
-                await ListenerShutdownCoordinator.Shared.StopAndPersistAsync(PersistOnClose, _ =>
-                    ConfirmCheckpointDiscard(question => MessageBox.Show(this, question, "Unsaved Event Hub checkpoints",
-                        MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes));
+                await ListenerShutdownCoordinator.Shared.StopAndPersistAsync(PersistOnClose, failure =>
+                    ConfirmCheckpointDiscard(CheckpointDiscardConfirmation ?? AskCheckpointDiscard, failure.InnerException));
                 // Post the second close even when all awaits completed synchronously, avoiding reentrancy.
                 if (!IsDisposed) BeginInvoke(new Action(Close));
             }
@@ -7192,13 +7193,46 @@ namespace ServiceBusExplorer.Forms
         {
             eventGridSubscriptionLoads.Reset();
             eventGridRefresh?.Cancel();
-            cancellationTokenSource.Cancel(false);
         }
 
-        internal static void ConfirmCheckpointDiscard(Func<string, bool> confirm)
+        protected override void OnFormClosed(FormClosedEventArgs e)
         {
-            const string question = "Some Event Hub checkpoints could not be saved. Listeners have stopped. " +
-                "Choose No to keep pending changes, check file access and reconcile other sessions before closing again. " +
+            // A canceled close must leave the current log pump and its queued messages intact.
+            cancellationTokenSource.Cancel(false);
+            base.OnFormClosed(e);
+        }
+
+        private bool AskCheckpointDiscard(string question) =>
+            MessageBox.Show(this, question, "Unsaved Event Hub checkpoints",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+
+        private static string CheckpointFailureMessage(Exception cause)
+        {
+            const string prefix = "Some Event Hub checkpoints could not be saved. ";
+            if (cause is UnauthorizedAccessException || cause is System.Security.SecurityException)
+                return prefix + "Access to the local checkpoint file was denied. Check file and folder permissions.";
+            if (cause is Newtonsoft.Json.JsonException)
+                return prefix + "The local checkpoint file is invalid. Check its contents before retrying.";
+            if (cause is IOException)
+            {
+                // Windows sharing/lock violations and collisions creating the writer lock.
+                switch (cause.HResult & 0xffff)
+                {
+                    case 32:
+                    case 33:
+                    case 80:
+                    case 183:
+                        return prefix + "The local checkpoint file is locked. Wait for other writers to finish.";
+                }
+                return prefix + "The checkpoint file changed or could not be read or written. Check file access and reconcile changes from other sessions.";
+            }
+            return prefix + "Check local file access and reconcile changes from other sessions.";
+        }
+
+        internal static void ConfirmCheckpointDiscard(Func<string, bool> confirm, Exception cause = null)
+        {
+            var question = CheckpointFailureMessage(cause) + " Listeners have stopped. " +
+                "Choose No to keep pending changes and try closing again after resolving the problem. " +
                 "Discard unsaved checkpoint changes and exit?";
             if (!confirm(question)) throw new OperationCanceledException("Close canceled. Pending checkpoint changes were kept.");
         }
@@ -7218,13 +7252,13 @@ namespace ServiceBusExplorer.Forms
             if (saveCheckpointsToFile)
             {
                 try { EventProcessorCheckpointHelper.WriteCheckpointsOnClose(); }
-                catch (Exception) { throw new IOException("Some Event Hub checkpoints could not be saved."); }
+                catch (Exception ex) { throw new IOException(CheckpointFailureMessage(ex), ex); }
             }
         }
 
         private void ReportCloseFailure(Exception ex)
         {
-            // The asynchronous log pump is already stopping; write this final diagnostic directly.
+            // A successful close may stop the log pump before a queued diagnostic is displayed.
             WriteToLog("Close: " + ex.Message, false);
         }
 

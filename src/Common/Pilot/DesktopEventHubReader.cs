@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Azure.Messaging.EventHubs;
@@ -52,7 +53,7 @@ namespace ServiceBusExplorer.Helpers
             {
                 var host = consumer.FullyQualifiedNamespace;
                 ArgumentException.ThrowIfNullOrWhiteSpace(host);
-                EventProcessorCheckpointHelper.ReadCheckpoints();
+                AccessCheckpointFile(EventProcessorCheckpointHelper.ReadCheckpoints);
                 var hub = consumer.EventHubName;
                 var group = consumer.ConsumerGroup;
                 var selected = EventProcessorCheckpointHelper.GetCheckpointNamespace(host, host.Split('.')[0], hub, group, partitionId);
@@ -65,11 +66,22 @@ namespace ServiceBusExplorer.Helpers
                 return await ProcessEventsAsync(events, maxCount, process, data =>
                 {
                     var next = lease.WithPosition(partitionId, data.OffsetString, data.SequenceNumber);
-                    EventProcessorCheckpointHelper.WriteCheckpoint(ns, hub, group, next, host);
+                    AccessCheckpointFile(() => EventProcessorCheckpointHelper.WriteCheckpoint(ns, hub, group, next, host));
                     lease = next;
                 }, cancellationToken);
             }
             finally { readGate.Release(); }
+        }
+
+        // Azure reads can also throw UnauthorizedAccessException. Classify local denials
+        // only around the two file operations, never around SDK enumeration or the preview.
+        private static void AccessCheckpointFile(Action operation)
+        {
+            try { operation(); }
+            catch (UnauthorizedAccessException ex)
+            {
+                throw new IOException("Access to the checkpoint file was denied.", ex);
+            }
         }
 
         internal static async Task<int> ProcessEventsAsync(IAsyncEnumerable<PartitionEvent> events, int maxCount,

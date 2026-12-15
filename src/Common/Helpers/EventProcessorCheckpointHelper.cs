@@ -79,24 +79,29 @@ namespace ServiceBusExplorer.Helpers
         {
             lock (persistenceGate)
             lock (mapDictionary)
+                ReadCheckpointsUnderLock(requireExistingFile: false);
+        }
+
+        private static void ReadCheckpointsUnderLock(bool requireExistingFile)
+        {
+            // An unreadable file must never authorize a write. A merge conflict leaves
+            // the previous snapshot and its original comparison values intact.
+            var writable = canWriteCheckpoints;
+            canWriteCheckpoints = false;
+            var bytes = ReadFile(filePath);
+            if (requireExistingFile && bytes == null)
+                throw new IOException("The checkpoint file disappeared since it was opened.");
+            var loaded = ParseCheckpoints(bytes, out var changed);
+            var diskGroups = new HashSet<string>(loaded.Select(GroupKey));
+            ApplyLocalChanges(loaded, out var conflicts, out var disk);
+            if (conflicts)
             {
-                // An unreadable file must never authorize a write. A merge conflict leaves
-                // the previous snapshot and its original comparison values intact.
-                var writable = canWriteCheckpoints;
-                canWriteCheckpoints = false;
-                var bytes = ReadFile(filePath);
-                var loaded = ParseCheckpoints(bytes, out var changed);
-                var diskGroups = new HashSet<string>(loaded.Select(GroupKey));
-                ApplyLocalChanges(loaded, out var conflicts, out var disk);
-                if (conflicts)
-                {
-                    canWriteCheckpoints = writable;
-                    throw new IOException("A partition checkpoint changed in another session. Reconcile the pending change before reloading.");
-                }
-                InstallSnapshot(loaded, Hash(bytes), disk, diskGroups);
-                pendingSanitizedWrite = changed;
-                canWriteCheckpoints = true;
+                canWriteCheckpoints = writable;
+                throw new IOException("A partition checkpoint changed in another session. Reconcile the pending change before reloading.");
             }
+            InstallSnapshot(loaded, Hash(bytes), disk, diskGroups);
+            pendingSanitizedWrite = changed;
+            canWriteCheckpoints = true;
         }
 
         // The dictionary key is authoritative for older files that omit the embedded ID.
@@ -148,8 +153,16 @@ namespace ServiceBusExplorer.Helpers
             lock (persistenceGate)
             {
                 lock (mapDictionary)
+                {
                     if (!canWriteCheckpoints && itemList != null)
-                        throw new IOException("The checkpoint file could not be loaded safely.");
+                    {
+                        // Retry a failed refresh against the original baseline. Never turn
+                        // memory-only leases or a vanished file into permission to overwrite.
+                        if (lastReadLeases == null)
+                            throw new IOException("The checkpoint file could not be loaded safely.");
+                        ReadCheckpointsUnderLock(requireExistingFile: lastReadHash != null);
+                    }
+                }
                 WriteCheckpoints();
             }
         }

@@ -161,7 +161,8 @@ namespace ServiceBusExplorer.Controls
         private readonly ConcurrentBag<EventHubCheckpointBatch> checkpointBatches = new ConcurrentBag<EventHubCheckpointBatch>();
         private bool clearing;
         private bool cleared;
-        private readonly string iotHubConnectionString;
+        private readonly string checkpointHost;
+        private readonly string legacyCheckpointNamespace;
         int grouperEventDataCustomPropertiesWidth;
         public Task AsyncTrackEventDataTask { get; private set; }
 
@@ -178,6 +179,13 @@ namespace ServiceBusExplorer.Controls
                                         ServiceBusHelper serviceBusHelper,
                                         ConsumerGroupDescription consumerGroupDescription,
                                         IEnumerable<PartitionDescription> partitionDescriptions)
+            : this(writeToLog, stopLog, startLog, serviceBusHelper, consumerGroupDescription, partitionDescriptions, null)
+        {
+        }
+
+        internal PartitionListenerControl(WriteToLogDelegate writeToLog, Func<Task> stopLog, Action startLog,
+            ServiceBusHelper serviceBusHelper, ConsumerGroupDescription consumerGroupDescription,
+            IEnumerable<PartitionDescription> partitionDescriptions, EventHubConsumerClient consumer)
         {
             this.writeToLog = writeToLog;
             this.stopLog = stopLog;
@@ -185,7 +193,10 @@ namespace ServiceBusExplorer.Controls
             this.serviceBusHelper = serviceBusHelper;
             eventHubPath = consumerGroupDescription.EventHubPath;
             consumerGroupName = consumerGroupDescription.Name;
-            eventHubMetadataClient = serviceBusHelper.CreateEventHubConsumerClient(eventHubPath, consumerGroupName);
+            eventHubMetadataClient = consumer ?? serviceBusHelper.CreateEventHubConsumerClient(eventHubPath, consumerGroupName);
+            legacyCheckpointNamespace = serviceBusHelper.Namespace;
+            checkpointHost = legacyCheckpointNamespace != null && !serviceBusHelper.IsCloudNamespace
+                ? legacyCheckpointNamespace : eventHubMetadataClient.FullyQualifiedNamespace;
             IList<string> partitionIdList = partitionDescriptions.Select(pd => pd.PartitionId).ToList();
             LoadPartitionPropertiesAsync(eventHubMetadataClient, partitionIdList).GetAwaiter().GetResult();
             partitionCount = partitionRuntumeInformationList.Count;
@@ -201,17 +212,24 @@ namespace ServiceBusExplorer.Controls
                                         string iotHubConnectionString,
                                         string hubName,
                                         string consumerGroupName)
+            : this(writeToLog, stopLog, startLog, iotHubConnectionString, hubName, consumerGroupName, iotHub: true, consumer: null)
         {
-            this.iotHubConnectionString = iotHubConnectionString;
+        }
+
+        internal PartitionListenerControl(WriteToLogDelegate writeToLog, Func<Task> stopLog, Action startLog,
+            string connectionString, string hubName, string consumerGroupName, bool iotHub, EventHubConsumerClient consumer)
+        {
             this.writeToLog = writeToLog;
             this.stopLog = stopLog;
             this.startLog = startLog;
             serviceBusHelper = new ServiceBusHelper(writeToLog);
             eventHubPath = hubName;
             this.consumerGroupName = consumerGroupName;
-            eventHubMetadataClient = serviceBusHelper.CreateEventHubConsumerClient(eventHubPath,
-                                                                                   consumerGroupName,
-                                                                                   iotHubConnectionString);
+            eventHubMetadataClient = consumer ?? serviceBusHelper.CreateEventHubConsumerClient(eventHubPath, consumerGroupName, connectionString);
+            checkpointHost = eventHubMetadataClient.FullyQualifiedNamespace;
+            // Both dialogs supply an Event Hubs-compatible SAS endpoint. Only an ordinary
+            // Event Hub can offer a legacy short name for explicit confirmation.
+            legacyCheckpointNamespace = iotHub ? null : checkpointHost?.Split('.')[0];
             LoadPartitionPropertiesAsync(eventHubMetadataClient, null).GetAwaiter().GetResult();
             partitionCount = partitionRuntumeInformationList.Count;
             InitializeComponent();
@@ -831,6 +849,11 @@ namespace ServiceBusExplorer.Controls
 
         internal Func<bool> SaveCheckpointsToFile { private get; set; }
 
+        internal IReadOnlyDictionary<string, string> ResolveListenerCheckpoints(
+            Func<string, bool> confirm, Action<string> report, bool refreshFromFile = false) =>
+            ResolveCheckpointNamespaces(checkpointHost, legacyCheckpointNamespace, eventHubPath, consumerGroupName,
+                partitionRuntumeInformationList.Select(p => p.Id), confirm, report, refreshFromFile);
+
         // Decide for every partition before starting any reader. Keep the confirmed keys
         // for saves too, including when a start time overrides the saved position.
         internal static IReadOnlyDictionary<string, string> ResolveCheckpointNamespaces(
@@ -872,14 +895,9 @@ namespace ServiceBusExplorer.Controls
             {
                 var eventHub = eventHubPath;
                 IReadOnlyDictionary<string, string> checkpointNamespaces;
-                string checkpointHost;
                 try
                 {
-                    var legacyNamespace = string.IsNullOrWhiteSpace(iotHubConnectionString) ? serviceBusHelper.Namespace : null;
-                    checkpointHost = legacyNamespace != null && !serviceBusHelper.IsCloudNamespace
-                        ? legacyNamespace : eventHubMetadataClient.FullyQualifiedNamespace;
-                    checkpointNamespaces = ResolveCheckpointNamespaces(checkpointHost, legacyNamespace, eventHub,
-                        consumerGroupName, partitionRuntumeInformationList.Select(p => p.Id),
+                    checkpointNamespaces = ResolveListenerCheckpoints(
                         question => MessageBox.Show(this, question, "Confirm legacy checkpoints", MessageBoxButtons.YesNo,
                             MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes,
                         message => writeToLog(message), SaveCheckpointsToFile?.Invoke() == true);

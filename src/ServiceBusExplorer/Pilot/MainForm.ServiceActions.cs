@@ -100,7 +100,11 @@ namespace ServiceBusExplorer.Forms
                         MessageBoxDefaultButton.Button2) == DialogResult.Yes, token));
                 return count == 0 ? "No new event at this checkpoint." : "Event Hub checkpoint advanced.";
             }
-            catch (Exception ex) when (ex is System.IO.IOException || ex is UnauthorizedAccessException || ex is Newtonsoft.Json.JsonException)
+            catch (UnauthorizedAccessException)
+            {
+                return "Event Hub access denied. Check that the SAS policy grants Listen for this Event Hub.";
+            }
+            catch (Exception ex) when (ex is System.IO.IOException || ex is Newtonsoft.Json.JsonException)
             {
                 return "Checkpoint access failed. Check file access, reconcile changes from other sessions and reopen the reader.";
             }
