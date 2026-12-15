@@ -61,8 +61,10 @@ namespace ServiceBusExplorer.Tests.Helpers
                         timeout.Start();
                         try
                         {
+                            var checkpoint = EventProcessorCheckpointHelper.OpenReaderCheckpoint("synthetic", "hub", "$Default", "0");
                             var reader = Task.Run(async () => await (Task)Method("ReadPartitionAsync").Invoke(listener,
-                                new object[] { new FailedConsumer(), "0", EventPosition.Earliest, "synthetic", "hub", "$Default", 10, TimeSpan.FromSeconds(1), cancellation.Token }));
+                                new object[] { new FailedConsumer(), "0", checkpoint.StartingPosition, checkpoint.CheckpointAsync,
+                                    10, TimeSpan.FromSeconds(1), cancellation.Token }));
                             ((List<Task>)Field("partitionReadTasks").GetValue(listener)).Add(reader);
                             await stopped.Task;
                             await listener.ShutdownAsync();

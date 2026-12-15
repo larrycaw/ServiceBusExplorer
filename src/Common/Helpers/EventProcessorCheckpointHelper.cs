@@ -30,6 +30,7 @@ using System.Threading.Tasks;
 using ServiceBusExplorer.Utilities.Helpers;
 #if NETFRAMEWORK
 using Microsoft.ServiceBus.Messaging;
+using EventPosition = Azure.Messaging.EventHubs.Consumer.EventPosition;
 #else
 using Lease = ServiceBusExplorer.Helpers.PartitionCheckpoint;
 #endif
@@ -98,6 +99,23 @@ namespace ServiceBusExplorer.Helpers
             }
         }
 
+        // The dictionary key is authoritative for older files that omit the embedded ID.
+        // Never let a conflicting ID redirect an update to another partition.
+        private static Lease ValidateLease(string partitionId, Lease lease)
+        {
+            if (lease == null) return null;
+            if (string.IsNullOrWhiteSpace(partitionId) || (lease.PartitionId != null && lease.PartitionId != partitionId))
+                throw new IOException("A checkpoint partition ID does not match its dictionary key.");
+            lease.PartitionId ??= partitionId;
+            return lease;
+        }
+
+        private static void ValidateLeases(Dictionary<string, Lease> leases)
+        {
+            if (leases == null) return;
+            foreach (var pair in leases) ValidateLease(pair.Key, pair.Value);
+        }
+
         private static string GroupKey(EventProcessorCheckpointInfo item) =>
             Key(item.Namespace, item.EventHub, item.ConsumerGroup);
 
@@ -117,7 +135,7 @@ namespace ServiceBusExplorer.Helpers
         private static Dictionary<(string Group, string Partition), string> CaptureLeases(
             Dictionary<string, EventProcessorCheckpointInfo> groups) =>
             groups.SelectMany(group => group.Value.Leases.Select(pair =>
-                (Key: (group.Key, pair.Key), Value: JsonConvert.SerializeObject(pair.Value))))
+                (Key: (group.Key, pair.Key), Value: JsonConvert.SerializeObject(ValidateLease(pair.Key, pair.Value)))))
                 .ToDictionary(pair => pair.Key, pair => pair.Value);
 
         /// <summary>
@@ -158,6 +176,8 @@ namespace ServiceBusExplorer.Helpers
                     if (fullHostGroup != null && mapDictionary.TryGetValue(fullHostGroup, out var fullHost) &&
                         fullHost.Leases.TryGetValue(staged.PartitionId, out var fullLease) && fullLease != null)
                         throw LegacySelectionConflict();
+                    // Public getters expose mutable leases. Recheck before serializing even on the unchanged-file path.
+                    foreach (var item in itemList) ValidateLeases(item.Leases);
                     WriteFileUnderLock(filePath, JsonSerializerHelper.Serialize(itemList, Formatting.Indented), stagedGroup, staged, fullHostGroup);
                     pendingSanitizedWrite = false;
                 }
@@ -212,10 +232,14 @@ namespace ServiceBusExplorer.Helpers
             lock (mapDictionary)
             {
                 return EventHubCheckpointIdentity.SelectNamespace(host, legacyName, name =>
-                    mapDictionary.TryGetValue(Key(name, eventHub, consumerGroup), out var item) &&
-                    item.Leases.TryGetValue(partitionId, out var lease) && lease != null);
+                    FindLease(Key(name, eventHub, consumerGroup), partitionId) != null);
             }
         }
+
+        // Requires the map lock. A missing entry is distinct from a stored default lease.
+        private static Lease FindLease(string key, string partitionId) =>
+            mapDictionary.TryGetValue(key, out var item) && item.Leases.TryGetValue(partitionId, out var lease)
+                ? ValidateLease(partitionId, lease) : null;
 
         /// <summary>
         /// Gets the Leases, if any persisted to file, for an event hub partitions in the current namespace.
@@ -235,9 +259,9 @@ namespace ServiceBusExplorer.Helpers
                     return null;
                 }
                 var key = Key(ns, eventHub, consumerGroup);
-                return mapDictionary.ContainsKey(key) ?
-                       mapDictionary[key].Leases :
-                       null;
+                if (!mapDictionary.TryGetValue(key, out var item)) return null;
+                ValidateLeases(item.Leases);
+                return item.Leases;
             }
         }
 
@@ -260,13 +284,7 @@ namespace ServiceBusExplorer.Helpers
                 {
                     return null;
                 }
-                var key = Key(ns, eventHub, consumerGroup);
-                var value = mapDictionary.ContainsKey(key) &&
-                       mapDictionary[key].Leases != null &&
-                       mapDictionary[key].Leases.ContainsKey(partitionId) ?
-                       mapDictionary[key].Leases[partitionId] :
-                       GetDefaultLease(partitionId);
-                return value;
+                return FindLease(Key(ns, eventHub, consumerGroup), partitionId) ?? GetDefaultLease(partitionId);
             }
         }
 
@@ -288,6 +306,7 @@ namespace ServiceBusExplorer.Helpers
                 {
                     return;
                 }
+                ValidateLeases(leases);
                 var key = Key(ns, eventHub, consumerGroup);
                 if (mapDictionary.ContainsKey(key))
                 {
@@ -350,11 +369,13 @@ namespace ServiceBusExplorer.Helpers
                 {
                     return;
                 }
+                ValidateLease(partitionId, lease);
                 var key = Key(ns, eventHub, consumerGroup);
                 if (mapDictionary.ContainsKey(key))
                 {
                     if (lease != null)
                     {
+                        ValidateLeases(mapDictionary[key].Leases);
                         if (mapDictionary[key].Leases == null)
                         {
                             mapDictionary[key].Leases = new Dictionary<string, Lease>();
@@ -411,31 +432,72 @@ namespace ServiceBusExplorer.Helpers
             }
         }
 
+#if NETFRAMEWORK
+        // Capture the resume position and its comparison value together, before the reader starts.
+        // Another listener can reload the shared map while this reader's batch is still pending.
+        public static (EventPosition StartingPosition, Func<Lease, Task> CheckpointAsync) OpenReaderCheckpoint(
+            string ns, string eventHub, string consumerGroup, string partitionId, string fullHost = null)
+        {
+            var key = Key(ns, eventHub, consumerGroup);
+            var hostKey = fullHost == null || fullHost == ns ? null : Key(fullHost, eventHub, consumerGroup);
+            Lease Current()
+            {
+                if (hostKey != null && FindLease(hostKey, partitionId) != null)
+                    throw new StaleCheckpointException();
+                return FindLease(key, partitionId);
+            }
+
+            lock (mapDictionary)
+            {
+                var initial = Current();
+                var expected = JsonConvert.SerializeObject(initial);
+                Task Advance(Lease next)
+                {
+                    lock (mapDictionary)
+                    {
+                        if (JsonConvert.SerializeObject(Current()) != expected)
+                            throw new StaleCheckpointException();
+                        ValidateLease(partitionId, next);
+                        StageCheckpoint(ns, eventHub, consumerGroup, next, next.Offset);
+                        expected = JsonConvert.SerializeObject(Current());
+                        return Task.CompletedTask;
+                    }
+                }
+                return (EventHubCheckpointIdentity.ResumeAfter(initial), Advance);
+            }
+        }
+#endif
+
         public static Task CheckpointAsync(string ns, string eventHub, string consumerGroup, Lease lease, string offset)
         {
             lock (mapDictionary)
             {
-                if (string.IsNullOrWhiteSpace(ns) ||
-                    string.IsNullOrWhiteSpace(eventHub) ||
-                    string.IsNullOrWhiteSpace(consumerGroup) ||
-                    lease == null ||
-                    string.IsNullOrWhiteSpace(offset))
-                {
-                    return Task.CompletedTask;
-                }
-
-#if NETFRAMEWORK
-                if (GetLease(ns, eventHub, consumerGroup, lease.PartitionId) is StoredLease stored && stored.Extra != null)
-                {
-                    stored.SequenceNumber = lease.SequenceNumber;
-                    lease = stored;
-                }
-#endif
-                lease.Offset = offset;
-                SetLease(ns, eventHub, consumerGroup, lease.PartitionId, lease);
-
+                StageCheckpoint(ns, eventHub, consumerGroup, lease, offset);
                 return Task.CompletedTask;
             }
+        }
+
+        private static void StageCheckpoint(string ns, string eventHub, string consumerGroup, Lease lease, string offset)
+        {
+            if (string.IsNullOrWhiteSpace(ns) ||
+                string.IsNullOrWhiteSpace(eventHub) ||
+                string.IsNullOrWhiteSpace(consumerGroup) ||
+                lease == null ||
+                string.IsNullOrWhiteSpace(offset))
+                return;
+
+            // Reject a live lease whose ID changed after retrieval before updating any stored metadata.
+            if (mapDictionary.TryGetValue(Key(ns, eventHub, consumerGroup), out var item))
+                ValidateLeases(item.Leases);
+#if NETFRAMEWORK
+            if (GetLease(ns, eventHub, consumerGroup, lease.PartitionId) is StoredLease stored && stored.Extra != null)
+            {
+                stored.SequenceNumber = lease.SequenceNumber;
+                lease = stored;
+            }
+#endif
+            lease.Offset = offset;
+            SetLease(ns, eventHub, consumerGroup, lease.PartitionId, lease);
         }
         #endregion
 

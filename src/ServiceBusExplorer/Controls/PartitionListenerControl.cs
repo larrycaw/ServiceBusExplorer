@@ -872,10 +872,11 @@ namespace ServiceBusExplorer.Controls
             {
                 var eventHub = eventHubPath;
                 IReadOnlyDictionary<string, string> checkpointNamespaces;
+                string checkpointHost;
                 try
                 {
                     var legacyNamespace = string.IsNullOrWhiteSpace(iotHubConnectionString) ? serviceBusHelper.Namespace : null;
-                    var checkpointHost = legacyNamespace != null && !serviceBusHelper.IsCloudNamespace
+                    checkpointHost = legacyNamespace != null && !serviceBusHelper.IsCloudNamespace
                         ? legacyNamespace : eventHubMetadataClient.FullyQualifiedNamespace;
                     checkpointNamespaces = ResolveCheckpointNamespaces(checkpointHost, legacyNamespace, eventHub,
                         consumerGroupName, partitionRuntumeInformationList.Select(p => p.Id),
@@ -924,26 +925,17 @@ namespace ServiceBusExplorer.Controls
                     foreach (var partitionRuntimeInformation in partitionRuntumeInformationList)
                     {
                         var ns = checkpointNamespaces[partitionRuntimeInformation.Id];
-                        ModernEventPosition startingPosition;
-                        if (startDateTimeEnabled)
-                        {
-                            startingPosition = ModernEventPosition.FromEnqueuedTime(new DateTimeOffset(startDateTimeValue));
-                        }
-                        else
-                        {
-                            var lease = EventProcessorCheckpointHelper.GetLease(ns,
-                                                                                eventHub,
-                                                                                consumerGroupName,
-                                                                                partitionRuntimeInformation.Id);
-                            startingPosition = EventHubCheckpointIdentity.ResumeAfter(lease);
-                        }
+                        // Keep the original checkpoint expectation even when an explicit start time overrides resume.
+                        var checkpoint = EventProcessorCheckpointHelper.OpenReaderCheckpoint(ns, eventHub,
+                            consumerGroupName, partitionRuntimeInformation.Id, checkpointHost);
+                        var startingPosition = startDateTimeEnabled
+                            ? ModernEventPosition.FromEnqueuedTime(new DateTimeOffset(startDateTimeValue))
+                            : checkpoint.StartingPosition;
 
                         partitionReadTasks.Add(Task.Run(() => ReadPartitionAsync(eventHubMetadataClient,
                                                                                  partitionRuntimeInformation.Id,
                                                                                  startingPosition,
-                                                                                 ns,
-                                                                                 eventHub,
-                                                                                 consumerGroupName,
+                                                                                 checkpoint.CheckpointAsync,
                                                                                  maxBatchSize,
                                                                                  receiveTimeout,
                                                                                  cancellationToken)));
@@ -997,16 +989,13 @@ namespace ServiceBusExplorer.Controls
         private async Task ReadPartitionAsync(EventHubConsumerClient consumerClient,
                                               string partitionId,
                                               ModernEventPosition startingPosition,
-                                              string ns,
-                                              string eventHub,
-                                              string consumerGroupName,
+                                              Func<Lease, Task> checkpointAsync,
                                               int maxBatchSize,
                                               TimeSpan receiveTimeout,
                                               CancellationToken cancellationToken)
         {
             var checkpointInterval = TimeSpan.FromSeconds(5);
-            var checkpoints = new EventHubCheckpointBatch(maxBatchSize, checkpointInterval,
-                lease => EventProcessorCheckpointHelper.CheckpointAsync(ns, eventHub, consumerGroupName, lease, lease.Offset));
+            var checkpoints = new EventHubCheckpointBatch(maxBatchSize, checkpointInterval, checkpointAsync);
             checkpointBatches.Add(checkpoints);
             try
             {

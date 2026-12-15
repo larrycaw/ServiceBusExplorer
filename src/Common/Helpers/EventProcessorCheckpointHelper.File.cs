@@ -68,6 +68,8 @@ namespace ServiceBusExplorer.Helpers
             foreach (var item in loaded)
             {
                 if (item == null) { changed = true; continue; }
+                // Validate every candidate before duplicate resolution can hide a conflicting lease.
+                ValidateLeases(item.Leases);
                 var normalized = EventHubCheckpointIdentity.NormalizeStoredNamespace(item.Namespace);
                 changed |= normalized != item.Namespace || normalized == null;
                 item.Namespace = normalized;

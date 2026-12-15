@@ -125,8 +125,25 @@ public class EventHubResumeTests
     }
 
     [Fact]
+    public async Task ConflictingPartitionIdBlocksReadingEvenAnUnrelatedPartition()
+    {
+        using var file = new IsolatedCheckpoints();
+        await using var consumer = new OfflineConsumer();
+        File.WriteAllText(file.Path, """
+            [{"namespace":"offline.servicebus.windows.net","eventHub":"hub","consumerGroup":"group",
+              "leases":{"0":{"PartitionId":"1","Offset":"5"},"1":{"PartitionId":"1","Offset":"8"}}}]
+            """);
+        var before = File.ReadAllBytes(file.Path);
+        await Assert.ThrowsAsync<IOException>(() =>
+            DesktopEventHubReader.ReadAsync(consumer, "1", 1, _ => throw new InvalidOperationException()));
+        Assert.Null(EventProcessorCheckpointHelper.GetLease(consumer.FullyQualifiedNamespace, "hub", "group"));
+        Assert.Equal(before, File.ReadAllBytes(file.Path));
+    }
+
+    [Fact]
     public async Task NestedReadReturnsBeforeOuterCallbackFinishes()
     {
+        using var file = new IsolatedCheckpoints();
         await using var consumer = new OfflineConsumer();
         Task<int> Read(Func<EventData, Task> callback) => DesktopEventHubReader.ReadAsync(consumer, "0", 1, callback);
         await Assert.ThrowsAsync<OperationCanceledException>(() => Read(async _ =>
