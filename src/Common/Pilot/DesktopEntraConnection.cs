@@ -7,6 +7,7 @@ using Azure.Identity;
 using Azure.Identity.Broker;
 using Azure.Messaging.ServiceBus;
 using Azure.Messaging.ServiceBus.Administration;
+using Microsoft.Identity.Client;
 
 namespace ServiceBusExplorer.Helpers
 {
@@ -53,6 +54,20 @@ namespace ServiceBusExplorer.Helpers
             return false;
         }
 
+        internal static bool IsBrokerUnavailable(Exception error)
+        {
+            var unavailable = false;
+            for (var cause = error; cause != null; cause = cause.InnerException)
+            {
+                if (cause is OperationCanceledException) return false;
+                if (cause is not MsalException msal) continue;
+                if (msal.ErrorCode is not (MsalError.CannotInvokeBroker or MsalError.PlatformNotSupported or MsalError.InvalidOwnerWindowType))
+                    return false;
+                unavailable = true;
+            }
+            return unavailable;
+        }
+
         internal sealed class DiscoveryTimeoutException : TimeoutException
         {
             internal DiscoveryTimeoutException() : base("Microsoft Entra sign-in or queue discovery timed out. Connect again to retry.") { }
@@ -75,10 +90,14 @@ namespace ServiceBusExplorer.Helpers
                 ? new InteractiveBrowserCredential(options)
                 : new DesktopBrowserCredential(options);
 
+        // Match ServiceBusHelper2 and Framework queue management across sign-in methods.
+        internal static ServiceBusAdministrationClientOptions AdministrationOptions() =>
+            new(ServiceBusAdministrationClientOptions.ServiceVersion.V2021_05);
+
         internal static DesktopServiceBusConnection Create(string host, InteractiveBrowserCredentialOptions options)
         {
             var credential = CreateCredential(options);
-            return new DesktopServiceBusConnection(new ServiceBusClient(host, credential), new ServiceBusAdministrationClient(host, credential));
+            return new DesktopServiceBusConnection(new ServiceBusClient(host, credential), new ServiceBusAdministrationClient(host, credential, AdministrationOptions()));
         }
     }
 }

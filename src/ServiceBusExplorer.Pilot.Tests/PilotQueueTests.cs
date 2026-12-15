@@ -254,20 +254,47 @@ public sealed class PilotQueueTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public Task DiscoveryFailureGivesModeSpecificGuidanceWithoutPrivateDetails(bool sas) => OnDesktopThread(async () =>
+    [InlineData(Microsoft.Identity.Client.MsalError.CannotInvokeBroker)]
+    [InlineData(Microsoft.Identity.Client.MsalError.PlatformNotSupported)]
+    public Task UnavailableBrokerOffersBrowserWithoutSwitchingModes(string code) => OnDesktopThread(async () =>
+    {
+        var attempts = 0;
+        using var main = new MainForm(null, (_, options) =>
+        {
+            attempts++;
+            Assert.IsType<Azure.Identity.Broker.InteractiveBrowserCredentialBrokerOptions>(options);
+            throw new Azure.Identity.AuthenticationFailedException("private account",
+                new Microsoft.Identity.Client.MsalClientException(code, "private error"));
+        }, TimeSpan.FromMinutes(3));
+        main.Show();
+        SubmitEntraDialog(main, "Windows broker", "");
+        Assert.Equal(1, attempts);
+        Assert.Equal("Windows broker is unavailable. Choose File > Connect with Microsoft Entra > System browser to try browser sign-in.",
+            Find<ListBox>(main, "lstLog").Items.Cast<string>().Last());
+        await CloseAsync(main);
+    });
+
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(false, 0)]
+    [InlineData(true, 403)]
+    [InlineData(false, 401)]
+    public Task DiscoveryDenialGivesOnlyModeSpecificGuidance(bool sas, int status) => OnDesktopThread(async () =>
     {
         using var main = new MainForm(null);
         main.Show();
         var broker = new Broker();
+        Exception error = status == 0 ? new UnauthorizedAccessException("private account")
+            : new RequestFailedException(status, "private response");
         await main.ConnectAsync(() => new DesktopServiceBusConnection(broker, new QueueCatalog()),
-            (_, _) => throw new RequestFailedException(403, "private response"),
-            sas ? MainForm.SignInMethod.NamespaceSas : MainForm.SignInMethod.SystemBrowser);
-        var log = Find<ListBox>(main, "lstLog").Items.Cast<string>().ToArray();
-        var hint = sas ? "SAS policy" : "discovery";
-        Assert.Equal($"Queue discovery failed (HTTP 403). Check the namespace and {hint} permissions.", log.Last());
-        Assert.DoesNotContain(log, line => line.Contains("private"));
+            (_, _) => throw error, sas ? MainForm.SignInMethod.NamespaceSas : MainForm.SignInMethod.SystemBrowser);
+        var prefix = status == 0 ? "Queue discovery access denied. " : $"Queue discovery failed (HTTP {status}). ";
+        var expected = sas ? "Check that the namespace SAS policy grants Manage."
+            : "Check the namespace tenant and your account's permission to list queues at namespace scope. " +
+              "Azure Service Bus Data Owner or equivalent queue management permissions allow discovery.";
+        var messages = Find<ListBox>(main, "lstLog").Items.Cast<string>().ToArray();
+        Assert.Equal(prefix + expected, messages.Last());
+        Assert.DoesNotContain(messages, message => message.Contains("private"));
         Assert.True(broker.Disposed);
         await CloseAsync(main);
     });
