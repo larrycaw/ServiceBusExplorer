@@ -12,10 +12,10 @@
     <Reference Include="FastColoredTextBox">
       <HintPath>..\ServiceBusExplorer\Libraries\FastColoredTextBox.dll</HintPath>
     </Reference>
-    <PackageReference Include="Microsoft.NET.Test.Sdk" />
-    <!-- The .NET 10 Windows workflow runs dotnet test with VSTest. -->
-    <PackageReference Include="xunit.v3.mtp-off" />
-    <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Condition="'$(SbePilotUseMtp)' != 'true'" />
+    <PackageReference Include="xunit.v3.mtp-off" Condition="'$(SbePilotUseMtp)' != 'true'" />
+    <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" Condition="'$(SbePilotUseMtp)' != 'true'" />
+    <PackageReference Include="xunit.v3.mtp-v2" Condition="'$(SbePilotUseMtp)' == 'true'" />
     <ProjectReference Include="..\ServiceBusExplorer\ServiceBusExplorer.Pilot.csproj" />
   </ItemGroup>
 </Project>
