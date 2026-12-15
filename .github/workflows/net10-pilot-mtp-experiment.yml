@@ -1,4 +1,4 @@
-name: .NET 10 Windows pilot (MTP experiment)
+name: .NET 10 Windows pilot (MTP propagation)
 
 on:
   push:
@@ -10,27 +10,4 @@ permissions:
 jobs:
   pilot-mtp:
     if: github.repository == 'larrycaw/ServiceBusExplorer'
-    runs-on: windows-2025
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: '10.0.x'
-          architecture: x64
-      - name: Run the pilot with native MTP
-        env:
-          SbePilotUseMtp: 'true'
-          TESTINGPLATFORM_TELEMETRY_OPTOUT: '1'
-        run: |
-          if (Test-Path global.json) { throw 'Unexpected global.json; review the runner selection.' }
-          '{"sdk":{"version":"10.0.100","rollForward":"latestFeature","allowPrerelease":false},"test":{"runner":"Microsoft.Testing.Platform"}}' | Set-Content global.json
-          $sdk = dotnet --version
-          if ($LASTEXITCODE -ne 0 -or $sdk -notmatch '^10\.0\.\d+$' -or $env:RUNNER_ARCH -ne 'X64') {
-            throw 'Expected the .NET 10 SDK on Windows x64.'
-          }
-          "Commit: ${{ github.sha }}; SDK: $sdk; runner: native MTP" >> $env:GITHUB_STEP_SUMMARY
-          dotnet test --project src/ServiceBusExplorer.Pilot.Tests/ServiceBusExplorer.Pilot.Tests.csproj -c Release -- --minimum-expected-tests 111 --fail-skips on
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    uses: ./.github/workflows/net10-pilot-windows.yml

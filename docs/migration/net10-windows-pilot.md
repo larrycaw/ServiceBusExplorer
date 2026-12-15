@@ -8,7 +8,9 @@ Use the .NET 10 SDK and the x64 .NET 10 Desktop Runtime. Run these commands from
 
 ```powershell
 dotnet build src/ServiceBusExplorer/ServiceBusExplorer.Pilot.csproj -c Release
-dotnet test src/ServiceBusExplorer.Pilot.Tests -c Release
+Push-Location src/ServiceBusExplorer.Pilot.Tests
+dotnet test --project ServiceBusExplorer.Pilot.Tests.csproj -c Release
+Pop-Location
 ```
 
 Start `src/ServiceBusExplorer/bin/Pilot/Release/net10.0-windows/win-x64/ServiceBusExplorer.exe`. The pilot app and its Common library use separate `bin/Pilot` and `obj/Pilot` directories. The production Framework app still builds to `src/ServiceBusExplorer/bin/Release/ServiceBusExplorer.exe`.

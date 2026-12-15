@@ -2,6 +2,7 @@ name: .NET 10 Windows pilot
 
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -23,7 +24,7 @@ jobs:
       - name: Select and verify the Windows x64 toolchain
         run: |
           # Confine SDK selection to this checkout, even when newer SDKs are installed.
-          '{"sdk":{"version":"10.0.100","rollForward":"latestFeature","allowPrerelease":false}}' | Set-Content global.json
+          '{"sdk":{"version":"10.0.100","rollForward":"latestFeature","allowPrerelease":false},"test":{"runner":"Microsoft.Testing.Platform"}}' | Set-Content global.json
           $sha = git rev-parse HEAD
           if ($LASTEXITCODE -ne 0) { throw 'Cannot identify the checked-out commit.' }
           $sdk = dotnet --version
@@ -47,9 +48,12 @@ jobs:
 
       - name: Run the full pilot suite
         id: tests
+        env:
+          TESTINGPLATFORM_TELEMETRY_OPTOUT: '1'
         run: >-
-          dotnet test src/ServiceBusExplorer.Pilot.Tests -c Release
-          --logger 'trx;LogFileName=pilot.trx' --results-directory "$env:RUNNER_TEMP/raw"
+          dotnet test --project src/ServiceBusExplorer.Pilot.Tests/ServiceBusExplorer.Pilot.Tests.csproj -c Release
+          --results-directory "$env:RUNNER_TEMP/raw"
+          -- --report-trx --report-trx-filename pilot.trx --fail-skips on
 
       - name: Check test totals and sanitize the TRX
         if: always() && steps.tests.outcome != 'skipped'
@@ -58,7 +62,7 @@ jobs:
           $run = $trx.TestRun
           $summary = $run.ResultSummary
           $counts = $summary.Counters
-          # VSTest leaves notExecuted at zero even for skipped xUnit cases.
+          # Derive skips from the TRX counters rather than runner console text.
           $skipped = [int]$counts.total - [int]$counts.executed
           @(
             if ($summary.Output.StdOut -match 'xUnit\.net .* \((\d+-bit \.NET [\d.]+)\)') {
@@ -90,8 +94,8 @@ jobs:
             $test.TestMethod.codeBase = [IO.Path]::GetFileName($test.TestMethod.codeBase)
           }
           $trx.Save("$env:RUNNER_TEMP/pilot.trx")
-          if ([int]$counts.executed -le 0 -or [int]$counts.failed -gt 0) {
-            throw 'The pilot must execute tests without failures.'
+          if ([int]$counts.executed -le 0 -or [int]$counts.failed -gt 0 -or $skipped -gt 0) {
+            throw 'The pilot must execute tests without failures or skips.'
           }
 
       - name: Upload validation evidence
