@@ -666,6 +666,47 @@ namespace ServiceBusExplorer.Tests.Helpers
             Assert.Equal("invalid private data", File.ReadAllText(FilePath));
         }
 
+        [Fact]
+        public void DirectoryAtCheckpointPathDoesNotPermitAnEmptyRead()
+        {
+            Directory.CreateDirectory(FilePath);
+            var error = Record.Exception(EventProcessorCheckpointHelper.ReadCheckpoints);
+            Assert.True(error is IOException || error is UnauthorizedAccessException);
+            Assert.False((bool)Field("canWriteCheckpoints").GetValue(null));
+        }
+
+        [Fact]
+        public void LegacyAdvanceDoesNotOverwriteOrDuplicateANewFullHostCheckpoint()
+        {
+            const string fullHost = "sample.servicebus.windows.net";
+            var legacy = Item("sample", ("0", 10, "10"));
+            File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[] { legacy }));
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[] { legacy, Item(fullHost, ("0", 11, "11")) }));
+            var before = File.ReadAllBytes(FilePath);
+
+            var error = Assert.Throws<IOException>(() =>
+                EventProcessorCheckpointHelper.WriteCheckpoint("sample", "hub", "$Default",
+                    new Lease { PartitionId = "0", Offset = "12", SequenceNumber = 12 }, fullHost));
+
+            Assert.Contains("full-host checkpoint", error.Message);
+            Assert.Equal(before, File.ReadAllBytes(FilePath));
+            Assert.Equal("10", EventProcessorCheckpointHelper.GetLease("sample", "hub", "$Default", "0").Offset);
+        }
+
+        [Fact]
+        public void LateExternalWriteIsNotOverwrittenByReconciliation()
+        {
+            File.WriteAllText(FilePath, "first");
+            Assert.Throws<IOException>(() => EventProcessorCheckpointHelper.SaveSnapshot(FilePath,
+                System.Text.Encoding.UTF8.GetBytes("ours"), new byte[0], _ =>
+                {
+                    File.WriteAllText(FilePath, "late");
+                    return System.Text.Encoding.UTF8.GetBytes("reconciled");
+                }));
+            Assert.Equal("late", File.ReadAllText(FilePath));
+        }
+
         private static EventProcessorCheckpointInfo Item(string identity, params (string partition, long sequence, string offset)[] leases) =>
             new EventProcessorCheckpointInfo
             {

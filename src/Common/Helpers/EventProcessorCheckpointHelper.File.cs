@@ -18,14 +18,18 @@ namespace ServiceBusExplorer.Helpers
     {
         private static byte[] ReadFile(string path)
         {
-            if (!File.Exists(path)) return null;
-            // A reader can finish reading the old file while a writer replaces it atomically.
-            using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
-            using (var stream = new MemoryStream())
+            try
             {
-                file.CopyTo(stream);
-                return stream.ToArray();
+                // A reader can finish reading the old file while a writer replaces it atomically.
+                using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                using (var stream = new MemoryStream())
+                {
+                    file.CopyTo(stream);
+                    return stream.ToArray();
+                }
             }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
         }
 
 #if NETFRAMEWORK
@@ -108,7 +112,7 @@ namespace ServiceBusExplorer.Helpers
                 toSave = reconcile(existing);
             }
             if (existing != null && existing.SequenceEqual(toSave)) return currentHash;
-            ReplaceSnapshot(path, toSave, existing != null);
+            ReplaceSnapshot(path, toSave, existing);
             return Hash(toSave);
         }
 
@@ -133,13 +137,21 @@ namespace ServiceBusExplorer.Helpers
             }
         }
 
-        private static void ReplaceSnapshot(string path, byte[] bytes, bool replacing)
+        private static void ReplaceSnapshot(string path, byte[] bytes, byte[] expected)
         {
             var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 File.WriteAllBytes(temp, bytes);
-                if (replacing) File.Replace(temp, path, null);
+                if (expected != null)
+                {
+                    // The sidecar lock protects cooperating writers. Check again after writing the
+                    // temp file to catch external edits; it cannot make an uncooperative writer atomic.
+                    var latest = ReadFile(path);
+                    if (latest == null || !latest.SequenceEqual(expected))
+                        throw new IOException("The checkpoint file changed while saving. Reload it before trying again.");
+                    File.Replace(temp, path, null);
+                }
                 else File.Move(temp, path);
             }
             finally

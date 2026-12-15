@@ -65,7 +65,7 @@ namespace ServiceBusExplorer.Helpers
                 return await ProcessEventsAsync(events, maxCount, process, data =>
                 {
                     var next = lease.WithPosition(partitionId, data.OffsetString, data.SequenceNumber);
-                    EventProcessorCheckpointHelper.WriteCheckpoint(ns, hub, group, next);
+                    EventProcessorCheckpointHelper.WriteCheckpoint(ns, hub, group, next, host);
                     lease = next;
                 }, cancellationToken);
             }

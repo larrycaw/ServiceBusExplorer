@@ -136,7 +136,7 @@ namespace ServiceBusExplorer.Helpers
             }
         }
 
-        private static void SaveChanges(string stagedGroup, Lease staged)
+        private static void SaveChanges(string stagedGroup, Lease staged, string fullHostGroup = null)
         {
             lock (persistenceGate)
             {
@@ -155,7 +155,10 @@ namespace ServiceBusExplorer.Helpers
                     if (staged == null && !CanSave()) return;
                     if (staged != null && !IsStillPending(stagedGroup, staged))
                         throw new IOException("The pending checkpoint changed before saving.");
-                    WriteFileUnderLock(filePath, JsonSerializerHelper.Serialize(itemList, Formatting.Indented), stagedGroup, staged);
+                    if (fullHostGroup != null && mapDictionary.TryGetValue(fullHostGroup, out var fullHost) &&
+                        fullHost.Leases.TryGetValue(staged.PartitionId, out var fullLease) && fullLease != null)
+                        throw LegacySelectionConflict();
+                    WriteFileUnderLock(filePath, JsonSerializerHelper.Serialize(itemList, Formatting.Indented), stagedGroup, staged, fullHostGroup);
                     pendingSanitizedWrite = false;
                 }
             }
@@ -167,7 +170,7 @@ namespace ServiceBusExplorer.Helpers
 
         // The interactive reader must only resume past a durable Advance. Stage a separate
         // lease and undo just that change on failure, leaving other pending edits alone.
-        internal static void WriteCheckpoint(string ns, string hub, string group, Lease next)
+        internal static void WriteCheckpoint(string ns, string hub, string group, Lease next, string fullHost = null)
         {
             lock (persistenceGate)
             {
@@ -183,7 +186,7 @@ namespace ServiceBusExplorer.Helpers
                     SetLease(ns, hub, group, partition, next);
                     if (existing == null) mapDictionary.TryGetValue(key, out createdGroup);
                 }
-                try { SaveChanges(key, next); }
+                try { SaveChanges(key, next, fullHost == null || fullHost == ns ? null : Key(fullHost, hub, group)); }
                 catch
                 {
                     lock (mapDictionary)
@@ -437,7 +440,10 @@ namespace ServiceBusExplorer.Helpers
         #endregion
 
         #region Private Static Methods
-        private static void WriteFileUnderLock(string path, string content, string stagedGroup, Lease staged)
+        private static IOException LegacySelectionConflict() =>
+            new IOException("A full-host checkpoint appeared while the legacy checkpoint was open. Reload before advancing.");
+
+        private static void WriteFileUnderLock(string path, string content, string stagedGroup, Lease staged, string fullHostGroup)
         {
             var conflicts = false;
             List<EventProcessorCheckpointInfo> merged = null;
@@ -446,6 +452,9 @@ namespace ServiceBusExplorer.Helpers
                 bool sanitize;
                 try { merged = ParseCheckpoints(existing, out sanitize); }
                 catch (JsonException) { throw new IOException("The changed checkpoint file could not be read. It was not overwritten."); }
+                if (fullHostGroup != null && merged.Any(item => GroupKey(item) == fullHostGroup &&
+                    item.Leases.TryGetValue(staged.PartitionId, out var fullLease) && fullLease != null))
+                    throw LegacySelectionConflict();
                 var changed = ApplyLocalChanges(merged, out conflicts, out _);
                 return changed || sanitize ? Encoding.UTF8.GetBytes(JsonSerializerHelper.Serialize(merged, Formatting.Indented)) : existing;
             });
