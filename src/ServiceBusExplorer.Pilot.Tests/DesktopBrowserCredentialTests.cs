@@ -278,16 +278,28 @@ public sealed class DesktopBrowserCredentialTests
         var credential = entra.Connect(Tenant);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         entra.WaitForLogin = release.Task;
-        var connect = credential.GetTokenAsync(Discovery, TestContext.Current.CancellationToken);
-        var peek = credential.GetTokenAsync(Messaging, TestContext.Current.CancellationToken);
+        var testCancellation = TestContext.Current.CancellationToken;
+        var timeout = TimeSpan.FromSeconds(5);
+        var connect = credential.GetTokenAsync(Discovery, testCancellation).AsTask();
+        var peek = credential.GetTokenAsync(Messaging, testCancellation).AsTask();
         using var cancel = new CancellationTokenSource();
-        var abandoned = credential.GetTokenAsync(Messaging, cancel.Token);
-        cancel.Cancel();
-        release.SetResult();
+        try
+        {
+            var abandoned = credential.GetTokenAsync(Messaging, cancel.Token).AsTask();
+            cancel.Cancel();
+            // Keep the first sign-in blocked until the canceled waiter has exited.
+            var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => abandoned.WaitAsync(timeout, testCancellation));
+            Assert.True(abandoned.IsCanceled);
+            Assert.Equal(cancel.Token, error.CancellationToken);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
 
-        await connect;
-        Assert.Equal("token-2", (await peek).Token);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => abandoned.AsTask());
+        await connect.WaitAsync(timeout, testCancellation);
+        Assert.Equal("token-2", (await peek.WaitAsync(timeout, testCancellation)).Token);
         Assert.Single(entra.BrowserRequests);
         Assert.Equal(2, entra.TokenRequests.Count);
     }
