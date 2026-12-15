@@ -12,6 +12,8 @@ using Azure.Messaging.ServiceBus.Administration;
 using ServiceBusExplorer.Controls;
 using ServiceBusExplorer.Forms;
 using ServiceBusExplorer.Helpers;
+using ServiceBusExplorer.UIHelpers;
+using ServiceBusExplorer.UIHelpers.Theming;
 using Xunit;
 
 namespace ServiceBusExplorer.Pilot.Tests;
@@ -20,6 +22,397 @@ public sealed class PilotQueueTests
 {
     private const string NamespaceSas =
         "Endpoint=sb://pilot.servicebus.windows.net/;SharedAccessKeyName=offline;SharedAccessKey=b2ZmbGluZQ==";
+
+    [Fact]
+    public Task EntraDialogKeepsDisabledOkReadableInDarkMode() => OnDesktopThread(() =>
+    {
+        var previous = ThemeManager.Mode;
+        var contrast = ThemeManager.HighContrastProvider;
+        try
+        {
+            ThemeManager.HighContrastProvider = () => false;
+            ThemeManager.SetThemeMode(Enums.ThemeMode.Dark);
+            using var dialog = new ParameterForm("Connect with Microsoft Entra",
+                ["Public Azure namespace name", "Tenant ID (optional)"], ["", ""], [false, true]);
+            dialog.Show();
+            var ok = Find<Button>(dialog, "btnOk");
+            Assert.False(ok.Enabled);
+            // WinForms ignores ForeColor for disabled flat buttons. Check the actual caption.
+            using var bitmap = new System.Drawing.Bitmap(ok.Width, ok.Height);
+            ok.DrawToBitmap(bitmap, ok.ClientRectangle);
+            // Compare the same pixels with the caption removed. A bright fill or border
+            // is identical in both renders and cannot satisfy the contrast check.
+            using var blank = new System.Drawing.Bitmap(ok.Width, ok.Height);
+            var caption = ok.Text;
+            ok.Text = string.Empty;
+            ok.DrawToBitmap(blank, ok.ClientRectangle);
+            ok.Text = caption;
+            var readable = from x in Enumerable.Range(ok.Width / 4, ok.Width / 2)
+                           from y in Enumerable.Range(2, ok.Height - 4)
+                           where ColorContrast.Ratio(bitmap.GetPixel(x, y), blank.GetPixel(x, y)) >= 4.5
+                           select (x, y);
+            Assert.True(readable.Count() >= 6, "Expected several contrasting strokes in the disabled OK caption.");
+            Find<TextBox>(dialog, "txtPublic Azure namespace name").Text = "sample-ns";
+            Assert.True(ok.Enabled);
+        }
+        finally
+        {
+            ThemeManager.HighContrastProvider = contrast;
+            ThemeManager.SetThemeMode(previous);
+        }
+        return Task.CompletedTask;
+    });
+
+    [Theory]
+    [InlineData("System browser", "", false)]
+    [InlineData("Windows broker", "", false)]
+    [InlineData("System browser", "{AB123456-1234-1234-1234-123456789ABC}", false)]
+    [InlineData("Windows broker", "(AB123456-1234-1234-1234-123456789ABC)", false)]
+    [InlineData("System browser", "", true)]
+    public Task EntraMenuSubmitsTheSelectedModeAndDiscoversQueues(string choice, string tenant, bool abandon) => OnDesktopThread(async () =>
+    {
+        var broker = new Broker();
+        var catalog = new EntraCatalog(abandon);
+        string submittedHost = null;
+        Azure.Identity.InteractiveBrowserCredentialOptions submittedOptions = null;
+        using var main = new MainForm(null, (host, options) =>
+        {
+            submittedHost = host;
+            submittedOptions = options;
+            return new DesktopServiceBusConnection(broker, catalog);
+        }, abandon ? TimeSpan.FromMilliseconds(150) : TimeSpan.FromMinutes(3));
+        main.Show();
+        SubmitEntraDialog(main, choice, tenant);
+        Assert.Equal("sample-ns.servicebus.windows.net", submittedHost);
+        Assert.Equal(choice == "System browser" ? typeof(Azure.Identity.InteractiveBrowserCredentialOptions) :
+            typeof(Azure.Identity.Broker.InteractiveBrowserCredentialBrokerOptions), submittedOptions.GetType());
+        Assert.Equal(tenant.Length == 0 ? "organizations" : "ab123456-1234-1234-1234-123456789abc", submittedOptions.TenantId);
+        Assert.True(catalog.RequestToken.CanBeCanceled);
+        if (abandon)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (!broker.Disposed) await Task.Delay(10, timeout.Token);
+            Assert.True(catalog.RequestToken.IsCancellationRequested);
+            Assert.Equal("Microsoft Entra sign-in or queue discovery timed out. Connect again to retry.",
+                Find<ListBox>(main, "lstLog").Items.Cast<string>().Last());
+            await ConnectAsync(main, new Broker());
+        }
+        Assert.NotEmpty(Find<TreeView>(main, "serviceBusTreeView").Nodes.Find("primary", true));
+        await CloseAsync(main);
+    });
+
+    [Theory]
+    [InlineData("System browser", false)]
+    [InlineData("Windows broker", false)]
+    [InlineData("System browser", true)]
+    [InlineData("Windows broker", true)]
+    public Task EntraMenuReportsSignInGuidanceWithoutExceptionDetails(string choice, bool duringEnumeration) => OnDesktopThread(async () =>
+    {
+        var broker = new Broker();
+        var catalog = new FailingEntraCatalog(duringEnumeration);
+        using var main = new MainForm(null, (_, _) => new DesktopServiceBusConnection(broker, catalog), TimeSpan.FromMinutes(3));
+        main.Show();
+        SubmitEntraDialog(main, choice, "");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!broker.Disposed) await Task.Delay(10, timeout.Token);
+        Assert.Equal(duringEnumeration, catalog.Enumerated);
+        var messages = Find<ListBox>(main, "lstLog").Items.Cast<string>().ToArray();
+        Assert.Equal(choice + " sign-in failed. Choose a work or school account with access. " +
+            "Tenant ID is optional. If the namespace is in another directory, enter that directory's tenant ID. " +
+            "If sign-in is still blocked, ask your administrator to check consent and Conditional Access.", messages.Last());
+        Assert.DoesNotContain(messages, message => message.Contains("private"));
+        await CloseAsync(main);
+    });
+
+    [Fact]
+    public Task EntraMenuShowsSafeSetupGuidanceAndValidatesTenantBeforeFactory() => OnDesktopThread(async () =>
+    {
+        var attempts = 0;
+        using var main = new MainForm(null, (_, _) =>
+        {
+            attempts++;
+            throw new ArgumentException("private tenant and account details");
+        }, TimeSpan.FromMinutes(3));
+        main.Show();
+        var log = Find<ListBox>(main, "lstLog");
+        SubmitEntraDialog(main, "System browser", "private invalid tenant");
+        Assert.Equal(0, attempts);
+        Assert.Equal("Enter a tenant GUID or leave it blank.", log.Items.Cast<string>().Last());
+
+        SubmitEntraDialog(main, "System browser", "");
+        Assert.Equal(1, attempts);
+        Assert.Equal("The Service Bus client could not be configured.", log.Items.Cast<string>().Last());
+        Assert.DoesNotContain(log.Items.Cast<string>(), message => message.Contains("private"));
+        await CloseAsync(main);
+    });
+
+    [Theory]
+    [InlineData("System browser", false, true)]
+    [InlineData("System browser", false, false)]
+    [InlineData("System browser", true, false)]
+    [InlineData("Windows broker", true, true)]
+    [InlineData("SAS", false, true)]
+    [InlineData("SAS", false, false)]
+    [InlineData("SAS", true, false)]
+    public Task CleanupFailurePreservesConnectionOutcomeAndPeekTarget(string mode, bool discoveryFails, bool argumentError) => OnDesktopThread(async () =>
+    {
+        var previous = new Broker();
+        var candidate = new Broker("sample-ns.servicebus.windows.net");
+        var released = discoveryFails ? candidate : previous;
+        var active = discoveryFails ? previous : candidate;
+        released.DisposeError = argumentError
+            ? new ArgumentException("private cleanup argument")
+            : new InvalidOperationException("private cleanup failure");
+        QueueCatalog catalog = discoveryFails ? new FailingEntraCatalog(true) : new QueueCatalog();
+        using var main = new MainForm(null, (_, _) => new DesktopServiceBusConnection(candidate, catalog),
+            TimeSpan.FromMinutes(3));
+        main.Show();
+        await ConnectAsync(main, previous);
+
+        if (mode == "SAS") await ConnectAsync(main, candidate, catalog);
+        else SubmitEntraDialog(main, mode, "");
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!released.Disposed) await Task.Delay(10, timeout.Token);
+        var messages = Find<ListBox>(main, "lstLog").Items.Cast<string>().ToArray();
+        if (discoveryFails)
+        {
+            var expected = mode == "SAS" ? "Connection failed (AuthenticationFailedException)." : mode + " sign-in failed.";
+            Assert.Contains(messages, message => message.StartsWith(expected, StringComparison.Ordinal));
+            Assert.Equal("The unused connection could not be closed. The active connection was unchanged.", messages.Last());
+        }
+        else
+        {
+            Assert.Equal("Connected, but the previous connection could not be closed.", messages.Last());
+        }
+        Assert.DoesNotContain(messages, message => message.Contains("private"));
+        Assert.False(active.Disposed);
+        var tree = Find<TreeView>(main, "serviceBusTreeView");
+        tree.SelectedNode = tree.Nodes[0].Nodes[0].Nodes["primary"];
+        await main.PeekMessageAsync();
+        Assert.Equal(1, active.Receiver.Peeks);
+        Assert.Equal(0, released.Receiver.Peeks);
+        await CloseAsync(Assert.Single(main.OwnedForms));
+        await CloseAsync(main);
+        Assert.True(active.Disposed);
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task WindowsBrokerLoadFailureOffersManualBrowserChoice(bool wrapped) => OnDesktopThread(async () =>
+    {
+        var attempts = 0;
+        using var main = new MainForm(null, (_, options) =>
+        {
+            attempts++;
+            Assert.IsType<Azure.Identity.Broker.InteractiveBrowserCredentialBrokerOptions>(options);
+            if (!wrapped) throw new DllNotFoundException("private native library path");
+            throw new Azure.Identity.AuthenticationFailedException("private account",
+                new Microsoft.Identity.Client.MsalClientException("wam_runtime_init_failed", "private native details"));
+        }, TimeSpan.FromMinutes(3));
+        main.Show();
+        SubmitEntraDialog(main, "Windows broker", "");
+        var messages = Find<ListBox>(main, "lstLog").Items.Cast<string>().ToArray();
+        Assert.Equal("Windows broker could not load or initialize its native component. " +
+            "Restore the complete Windows x64 pilot build including msalruntime.dll, or choose File > Connect with Microsoft Entra > System browser.", messages.Last());
+        Assert.DoesNotContain(messages, message => message.Contains("private"));
+        Assert.Equal(1, attempts);
+        await CloseAsync(main);
+    });
+
+    [Fact]
+    public Task SasConnectionKeepsItsOwnErrorHandling() => OnDesktopThread(async () =>
+    {
+        using var main = new MainForm(null);
+        main.Show();
+        var broker = new Broker();
+        await ConnectAsync(main, broker, new FailingEntraCatalog());
+        Assert.Equal("Connection failed (AuthenticationFailedException).", Find<ListBox>(main, "lstLog").Items.Cast<string>().Last());
+        Assert.True(broker.Disposed);
+        await CloseAsync(main);
+    });
+
+    private sealed class FailingEntraCatalog(bool duringEnumeration = false) : QueueCatalog
+    {
+        internal bool Enumerated;
+        public override AsyncPageable<QueueProperties> GetQueuesAsync(CancellationToken cancellationToken = default)
+        {
+            var error = new Azure.Identity.AuthenticationFailedException("private account and token",
+                new Microsoft.Identity.Client.MsalClientException("other", "private wam_runtime_init_failed"));
+            if (!duringEnumeration) throw error;
+            return new DeferredPages<QueueProperties>(async () =>
+            {
+                await Task.Yield();
+                Enumerated = true;
+                throw error;
+            });
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task DiscoveryFailureGivesModeSpecificGuidanceWithoutPrivateDetails(bool sas) => OnDesktopThread(async () =>
+    {
+        using var main = new MainForm(null);
+        main.Show();
+        var broker = new Broker();
+        await main.ConnectAsync(() => new DesktopServiceBusConnection(broker, new QueueCatalog()),
+            (_, _) => throw new RequestFailedException(403, "private response"),
+            sas ? MainForm.SignInMethod.NamespaceSas : MainForm.SignInMethod.SystemBrowser);
+        var log = Find<ListBox>(main, "lstLog").Items.Cast<string>().ToArray();
+        var hint = sas ? "SAS policy" : "discovery";
+        Assert.Equal($"Queue discovery failed (HTTP 403). Check the namespace and {hint} permissions.", log.Last());
+        Assert.DoesNotContain(log, line => line.Contains("private"));
+        Assert.True(broker.Disposed);
+        await CloseAsync(main);
+    });
+
+    [Fact]
+    public Task EntraMenuChecksBusyAndOwnedWindowsBeforePromptingAndAfterDiscovery() => OnDesktopThread(async () =>
+    {
+        using var main = new MainForm(null);
+        using var child = new Form();
+        main.Show();
+        var current = new Broker();
+        var candidate = new Broker();
+        await ConnectAsync(main, current);
+        var discovery = new TaskCompletionSource<IReadOnlyList<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var switching = main.ConnectAsync(() => new DesktopServiceBusConnection(candidate, new QueueCatalog()),
+            (_, _) => discovery.Task, MainForm.SignInMethod.SystemBrowser);
+        var log = Find<ListBox>(main, "lstLog").Items.Cast<string>();
+        const string closeWindows = "Close the open message or listener windows before switching connections.";
+        try
+        {
+            AssertNoPrompt("System browser");
+            Assert.Equal("A connection change is already in progress. Wait for it to finish before connecting again.", log.Last());
+            child.Show(main);
+            discovery.SetResult(Array.Empty<string>());
+            await switching.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(candidate.Disposed);
+            Assert.False(current.Disposed);
+            Assert.Equal(closeWindows, log.Last());
+            var count = log.Count();
+            AssertNoPrompt("Windows broker");
+            Assert.Equal(count + 1, log.Count());
+            Assert.Equal(closeWindows, log.Last());
+        }
+        finally
+        {
+            discovery.TrySetResult(Array.Empty<string>());
+            await switching.WaitAsync(TimeSpan.FromSeconds(5));
+            child.Close();
+            await CloseAsync(main);
+        }
+
+        void AssertNoPrompt(string choice)
+        {
+            using var driver = new System.Windows.Forms.Timer { Interval = 10 };
+            driver.Tick += (_, _) =>
+            {
+                foreach (var modal in main.OwnedForms.Where(form => form.Modal))
+                {
+                    driver.Stop();
+                    modal.DialogResult = DialogResult.Cancel;
+                }
+            };
+            driver.Start();
+            ClickEntraMenu(main, choice);
+            Assert.True(driver.Enabled, "A blocked connection opened a sign-in prompt.");
+        }
+    });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task ParameterFormRevalidatesMissingValuesAndEnterHonorsDisabledOk(bool partialFlags) => OnDesktopThread(() =>
+    {
+        using var dialog = new KeyboardParameterForm(partialFlags ? [true] : null);
+        dialog.Show();
+        var ok = Find<Button>(dialog, "btnOk");
+        Assert.False(ok.Enabled);
+        dialog.PressEnter();
+        Assert.True(dialog.Visible);
+        Assert.Null(dialog.ParameterValues);
+        Find<TextBox>(dialog, "txtRequired").Text = "value";
+        Assert.Equal(partialFlags, ok.Enabled);
+        if (!partialFlags) Find<TextBox>(dialog, "txtFirst").Text = "first";
+        Assert.True(ok.Enabled);
+        dialog.PressEnter();
+        Assert.Equal(new[] { partialFlags ? "" : "first", "value" }, dialog.ParameterValues);
+        return Task.CompletedTask;
+    });
+
+    private sealed class KeyboardParameterForm(bool[] flags) : ParameterForm("Test", ["First", "Required"], [], flags)
+    {
+        internal void PressEnter() => OnKeyPress(new KeyPressEventArgs('\r'));
+    }
+
+    [Fact]
+    public Task EntraDialogDriverSurfacesUnexpectedOwnedFormCountAndCancelsPrompt() => OnDesktopThread(async () =>
+    {
+        using var main = new MainForm(null);
+        using var extra = new Form();
+        main.Show();
+        Assert.Throws<Xunit.Sdk.SingleException>(() => SubmitEntraDialog(main, "System browser", "", () => extra.Show(main)));
+        Assert.Same(extra, Assert.Single(main.OwnedForms));
+        extra.Close();
+        await CloseAsync(main);
+    });
+
+    private static void SubmitEntraDialog(MainForm main, string choice, string tenant, Action beforeInspect = null)
+    {
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo dialogError = null;
+        using var driver = new System.Windows.Forms.Timer { Interval = 10 };
+        driver.Tick += (_, _) =>
+        {
+            driver.Stop();
+            try
+            {
+                beforeInspect?.Invoke();
+                var dialog = Assert.IsType<ParameterForm>(Assert.Single(main.OwnedForms));
+                var ok = Find<Button>(dialog, "btnOk");
+                Find<TextBox>(dialog, "txtTenant ID (optional)").Text = tenant;
+                Assert.False(ok.Enabled);
+                Find<TextBox>(dialog, "txtPublic Azure namespace name").Text = "sample-ns";
+                Assert.True(ok.Enabled);
+                ok.PerformClick();
+            }
+            catch (Exception ex)
+            {
+                dialogError = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+                foreach (var modal in main.OwnedForms.Append(Form.ActiveForm).Distinct().Where(form => form?.Modal == true))
+                    modal.DialogResult = DialogResult.Cancel;
+            }
+        };
+        driver.Start();
+        ClickEntraMenu(main, choice);
+        dialogError?.Throw();
+        Assert.False(driver.Enabled, "The Entra menu did not open a modal dialog.");
+    }
+
+    private static void ClickEntraMenu(MainForm main, string choice)
+    {
+        var file = (ToolStripMenuItem)Assert.Single(main.Controls.OfType<MenuStrip>()).Items["fileToolStripMenuItem"];
+        var entra = (ToolStripMenuItem)file.DropDownItems["connectUsingEntraToolStripMenuItem"];
+        entra.DropDownItems.Cast<ToolStripItem>().Single(item => item.Text == choice).PerformClick();
+    }
+
+    private sealed class EntraCatalog(bool abandon) : QueueCatalog
+    {
+        internal CancellationToken RequestToken;
+        public override AsyncPageable<QueueProperties> GetQueuesAsync(CancellationToken cancellationToken = default)
+        {
+            RequestToken = cancellationToken;
+            if (!abandon) return base.GetQueuesAsync(cancellationToken);
+            return new DeferredPages<QueueProperties>(async () =>
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+                throw new InvalidOperationException();
+            });
+        }
+    }
 
     [Fact]
     public async Task AcceptsANamespaceKeyWithoutOpeningANetworkConnection()
@@ -825,6 +1218,46 @@ public sealed class PilotQueueTests
     });
 
     [Fact]
+    public Task EntraMenuReportsPresentationFailureAndKeepsTheInstalledConnection() => OnDesktopThread(async () =>
+    {
+        var previous = new Broker();
+        var current = new Broker("sample-ns.servicebus.windows.net");
+        using var main = new MainForm(null, (_, _) => new DesktopServiceBusConnection(current, new QueueCatalog()),
+            TimeSpan.FromMinutes(3));
+        main.Show();
+        await ConnectAsync(main, previous);
+        var tree = Find<TreeView>(main, "serviceBusTreeView");
+        tree.SelectedNode = tree.Nodes[0].Nodes[0].Nodes["primary"];
+        main.TextChanged += FailTitleUpdate;
+        void FailTitleUpdate(object sender, EventArgs args)
+        {
+            if (!main.Text.StartsWith(current.FullyQualifiedNamespace, StringComparison.Ordinal)) return;
+            main.TextChanged -= FailTitleUpdate;
+            throw new InvalidOperationException("private presentation details");
+        }
+
+        SubmitEntraDialog(main, "System browser", "");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!previous.Disposed) await Task.Delay(10, timeout.Token);
+        Assert.False(current.Disposed);
+        var messages = Find<ListBox>(main, "lstLog").Items.Cast<string>().ToArray();
+        Assert.Equal("Connected, but the namespace view could not be updated. Refresh to reload the view.", messages.Last());
+        Assert.DoesNotContain(messages, message => message.Contains("Connection failed") || message.Contains("private"));
+
+        Assert.Empty(tree.Nodes.Cast<TreeNode>());
+        Assert.False(FindActions(main).Enabled);
+        await Find<DashboardControl>(main, "dashboardControl").OnRefreshRequested();
+        Assert.Equal(current.FullyQualifiedNamespace, tree.Nodes[0].Text);
+        tree.SelectedNode = tree.Nodes[0].Nodes[0].Nodes["primary"];
+        await main.PeekMessageAsync();
+        Assert.Equal(1, current.Receiver.Peeks);
+        Assert.Equal(0, previous.Receiver.Peeks);
+        await CloseAsync(Assert.Single(main.OwnedForms));
+        await CloseAsync(main);
+        Assert.True(current.Disposed);
+    });
+
+    [Fact]
     public Task SwitchingConnectionsClearsDashboardBeforeFailedStatistics() => OnDesktopThread(async () =>
     {
         using var main = new MainForm(null);
@@ -1135,6 +1568,7 @@ public sealed class PilotQueueTests
         internal RecordingProcessor Processor;
         internal int LinksOpened;
         internal bool Disposed;
+        internal Exception DisposeError;
         internal Func<Task> SendGate;
 
         internal readonly List<(string Topic, string Subscription)> Subscriptions = new();
@@ -1188,6 +1622,8 @@ public sealed class PilotQueueTests
         public override ValueTask DisposeAsync()
         {
             Disposed = true;
+            if (DisposeError is ArgumentException) throw DisposeError;
+            if (DisposeError != null) return ValueTask.FromException(DisposeError);
             return ValueTask.CompletedTask;
         }
     }

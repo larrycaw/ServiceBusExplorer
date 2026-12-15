@@ -148,3 +148,15 @@ The opt-in Windows pilot targets .NET 10 LTS (`net10.0-windows`) per [upstream #
 - All meaningful changes require team consensus
 - Document architectural decisions here
 - Keep history focused on work, decisions focused on direction
+
+### 2026-12-13T12-46-56: Reject repeat discovery token refresh in browser credential 0759cfec
+**By:** Squad
+**What:** Reject repeat discovery token refresh in browser credential 0759cfec
+**References:** a10ea77, 0759cfec, cb10dc9e
+**Why:** Independent Reviewer rejected the initial browser credential change against a10ea77. Valid CAE tokens were bypassed for repeated discovery in both tenant forms. Security and Tester are locked out of revision of the reviewed artifacts. .NET Engineer owns the fix, Azure Engineer the regression tests. Keep fork-only pilot and Squad configuration out of upstream changes.
+
+### 2026-12-13T12-48-35: Approve revised upstream browser sign-in reuse at 933319af
+**By:** Squad
+**What:** Approve revised upstream browser sign-in reuse at 933319af
+**References:** a10ea77, 93cc1ca1, 933319af, 6892d587
+**Why:** Independent Reviewer approved the revised Framework browser sign-in change from a10ea77. A normal CAE lookup reuses valid access tokens. A silent refresh advertises CP1, and real challenges still force fresh acquisition. Messaging retains a separate token and shares the sign-in. Release build and five offline regression cases passed. Live Azure verification was outside scope. This supersedes rejection of 0759cfec. Fork-only configuration remains excluded from upstream.
