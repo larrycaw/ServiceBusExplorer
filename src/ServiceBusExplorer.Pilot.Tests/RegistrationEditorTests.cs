@@ -271,11 +271,48 @@ public sealed partial class PilotQueueTests
         Assert.Equal(new[] { "GET" }, transport.Requests);
     });
 
-    [Fact]
-    public Task RegistrationMenuExplainsMalformedStoredJsonWithoutWriting() => OnDesktopThread(async () =>
+    [Theory]
+    [InlineData("{\"private\": }", true)]
+    [InlineData("{\"private\": }", false)]
+    [InlineData("<not-xml", true)]
+    [InlineData("<not-xml", false)]
+    public Task MalformedStoredJsonCanBeCorrectedOrCanceledWithoutAnInvalidPut(string broken, bool correct) => OnDesktopThread(async () =>
     {
         var transport = new RegistrationTransport();
-        transport.Field("BodyTemplate").ReplaceNodes(new XCData("{\n  \"private\": }"));
+        transport.Field("BodyTemplate").ReplaceNodes(new XCData(broken));
+        using var http = new HttpClient(transport);
+        using var main = new MainForm("");
+        await WithDialog<TextForm>(main, () => main.EditRegistrationAsync(RegistrationClient(http), RegistrationId, default), dialog =>
+        {
+            Assert.Equal(broken, dialog.Content);
+            var input = Find<TextBox>(dialog, "txtContent");
+            var ok = Find<Button>(dialog, "btnOk");
+            foreach (var invalid in new[] { broken, "{bad" })
+            {
+                input.Text = invalid;
+                ok.PerformClick();
+                Assert.True(dialog.Visible);
+                Assert.Equal(DialogResult.None, dialog.DialogResult);
+                Assert.StartsWith("Invalid JSON.", Find<Grouper>(dialog, "grouperCaption").GroupTitle);
+                Assert.Equal(new[] { "GET" }, transport.Requests);
+            }
+            if (correct)
+            {
+                input.Text = EditedTemplate;
+                ok.PerformClick();
+            }
+            else dialog.DialogResult = DialogResult.Cancel;
+        });
+        Assert.Equal(correct ? 1 : 0, transport.ValidatedWrites);
+        Assert.Equal(correct ? EditedTemplate : broken, transport.Field("BodyTemplate").Value);
+        Assert.DoesNotContain(Find<ListBox>(main, "lstLog").Items.Cast<string>(), line => line.Contains("private"));
+    });
+
+    [Fact]
+    public Task RegistrationMenuRejectsXmlWithoutWriting() => OnDesktopThread(async () =>
+    {
+        var transport = new RegistrationTransport();
+        transport.Field("BodyTemplate").ReplaceNodes(new XCData("  <private />"));
         using var main = new MainForm("", () => new HttpClient(transport));
         main.Show();
         var file = (ToolStripMenuItem)Assert.Single(main.Controls.OfType<MenuStrip>()).Items["fileToolStripMenuItem"];
@@ -297,7 +334,7 @@ public sealed partial class PilotQueueTests
         Assert.Equal(new[] { "GET" }, transport.Requests);
         Assert.Empty(main.OwnedForms);
         var log = Find<ListBox>(main, "lstLog").Items.Cast<string>().ToArray();
-        Assert.StartsWith("The stored template cannot be edited. Invalid JSON. Check line 2, byte ", log.Last());
+        Assert.Equal("This registration has no existing JSON body template to edit.", log.Last());
         Assert.DoesNotContain(log, message => message.Contains("private") || message.Contains("SharedAccessKey"));
         await CloseAsync(main);
     });

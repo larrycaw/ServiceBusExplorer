@@ -1,10 +1,12 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using System.Xml;
 using ServiceBusExplorer.Helpers;
 using Microsoft.Azure.NotificationHubs;
 using Microsoft.Azure.NotificationHubs.Messaging;
@@ -160,12 +162,32 @@ namespace ServiceBusExplorer.Forms
                 return null;
             }
             var original = RegistrationTemplateEditor.ReadBody(registration);
-            var guidance = RegistrationTemplateEditor.JsonError(original);
-            if (guidance == null) return original;
-            WriteToLog(string.IsNullOrWhiteSpace(original)
-                ? "This registration has no existing JSON body template to edit."
-                : "The stored template cannot be edited. " + guidance);
+            if (!string.IsNullOrWhiteSpace(original) && !IsXmlTemplate(original))
+                return original;
+
+            WriteToLog("This registration has no existing JSON body template to edit.");
             return null;
+        }
+
+        private static bool IsXmlTemplate(string value)
+        {
+            if (!value.TrimStart().StartsWith("<", StringComparison.Ordinal)) return false;
+            try
+            {
+                using var input = new StringReader(value);
+                using var reader = XmlReader.Create(input, new XmlReaderSettings
+                {
+                    DtdProcessing = DtdProcessing.Prohibit,
+                    XmlResolver = null
+                });
+                while (reader.Read()) { }
+                return true;
+            }
+            catch (XmlException)
+            {
+                // Keep malformed content available for repair; saving still requires valid JSON.
+                return false;
+            }
         }
 
         private async Task SaveRegistrationAsync(INotificationHubClient client, RegistrationDescription registration,
