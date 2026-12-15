@@ -31,7 +31,9 @@ dotnet restore src/ServiceBusExplorer.slnx
 dotnet build src/ServiceBusExplorer.slnx -c Release --no-restore "-p:FileVersion=$version" "-p:InformationalVersion=$version"
 dotnet test src/ServiceBusExplorer.slnx -c Release --no-build --no-restore
 dotnet build src/ServiceBusExplorer/ServiceBusExplorer.Pilot.csproj -c Release
-dotnet test src/ServiceBusExplorer.Pilot.Tests -c Release
+Push-Location src/ServiceBusExplorer.Pilot.Tests
+dotnet test --project ServiceBusExplorer.Pilot.Tests.csproj -c Release
+Pop-Location
 ```
 
 1. **Build and test both lanes.** Verify that writing pilot output to `src/ServiceBusExplorer/bin/Pilot/Release/net10.0-windows/win-x64/ServiceBusExplorer.exe` leaves `src/ServiceBusExplorer/bin/Release/ServiceBusExplorer.exe` intact. Use mocked SDK clients and the desktop test harness in `PilotQueueTests.cs` for the queue and UI contracts. Record the commit, SDK/runtime, commands, test counts, and baseline failures. Cross-compilation does not prove Windows runtime behavior, and mocked tests do not prove live Azure behavior. The PR reported a Framework listener window ownership failure on its unchanged baseline; its review-fix commit reported cross-compilation, not a new Windows test run.
