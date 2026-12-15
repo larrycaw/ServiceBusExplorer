@@ -7,12 +7,14 @@ namespace ServiceBusExplorer.Forms
     {
         internal bool IsRegistrationDraft { get; private set; }
 
-        internal void ValidateJsonTemplateOnSave()
+        internal void ValidateJsonTemplateOnSave(string original, bool requireObject)
         {
+            var storedError = RegistrationTemplateEditor.JsonError(original);
+            if (storedError != null) grouperCaption.GroupTitle = storedError;
             FormClosing += (_, e) =>
             {
                 if (DialogResult != DialogResult.OK) return;
-                var guidance = RegistrationTemplateEditor.JsonError(Content);
+                var guidance = RegistrationTemplateEditor.JsonError(Content, requireObject && Content != original);
                 if (guidance == null) return;
                 e.Cancel = true;
                 DialogResult = DialogResult.None;

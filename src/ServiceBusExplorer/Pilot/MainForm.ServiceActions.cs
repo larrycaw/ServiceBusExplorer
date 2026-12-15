@@ -120,6 +120,7 @@ namespace ServiceBusExplorer.Forms
         private readonly Func<HttpClient> createRegistrationHttp = () =>
             new HttpClient(new HttpClientHandler { AllowAutoRedirect = false });
         private bool registrationUpdatePending;
+        private bool closeAfterRegistrationUpdate;
 
         internal MainForm(string logMessage, Func<HttpClient> createRegistrationHttp) : this(logMessage)
         {
@@ -144,7 +145,7 @@ namespace ServiceBusExplorer.Forms
             if (original == null) return;
             using var editor = new TextForm($"Edit registration {registrationId}",
                 "JSON body template (unsaved edits are lost on exit)", original, hideOpen: true);
-            editor.ValidateJsonTemplateOnSave();
+            editor.ValidateJsonTemplateOnSave(original, RegistrationTemplateEditor.RequiresJsonObject(registration));
             if (editor.ShowDialog(this) != DialogResult.OK || editor.Content == original) return;
             await SaveRegistrationAsync(client, registration, editor.Content, token);
         }
@@ -193,6 +194,7 @@ namespace ServiceBusExplorer.Forms
         private async Task SaveRegistrationAsync(INotificationHubClient client, RegistrationDescription registration,
             string content, CancellationToken token)
         {
+            bool resumeClose = false;
             try
             {
                 token.ThrowIfCancellationRequested();
@@ -200,6 +202,7 @@ namespace ServiceBusExplorer.Forms
                     throw new InvalidOperationException("The registration has no editable template.");
                 registrationUpdatePending = true;
                 await client.UpdateRegistrationAsync(registration, token);
+                resumeClose = closeAfterRegistrationUpdate;
             }
             catch (Exception ex)
             {
@@ -211,8 +214,18 @@ namespace ServiceBusExplorer.Forms
                 }
                 return;
             }
-            finally { registrationUpdatePending = false; }
-            if (!closing) WriteToLog("Updated registration " + registration.RegistrationId + ".");
+            finally
+            {
+                registrationUpdatePending = false;
+                if (closeAfterRegistrationUpdate)
+                {
+                    closeAfterRegistrationUpdate = false;
+                    if (!closing && !IsDisposed) Enabled = true;
+                }
+            }
+            if (closing || IsDisposed) return;
+            WriteToLog("Updated registration " + registration.RegistrationId + ".");
+            if (resumeClose && OwnedForms.Length == 0) Close();
         }
 
         private static string RegistrationFailureGuidance(Exception error, bool reachedClient)

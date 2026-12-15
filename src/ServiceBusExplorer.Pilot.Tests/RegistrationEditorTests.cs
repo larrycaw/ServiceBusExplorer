@@ -66,6 +66,65 @@ public sealed partial class PilotQueueTests
         Assert.Equal("orders", (string)stored.Element(ns + "Tags"));
     });
 
+    [Fact]
+    public Task ChangedFcmV1TemplateRequiresAnObjectBeforeSending() => OnDesktopThread(async () =>
+    {
+        const string corrected = """{"items":[1,true,null,{"items":[]}]}""";
+        var transport = new RegistrationTransport { ExpectedBody = corrected };
+        using var http = new HttpClient(transport);
+        using var main = new MainForm("");
+        await WithDialog<TextForm>(main, () => main.EditRegistrationAsync(RegistrationClient(http), RegistrationId, default), dialog =>
+        {
+            var input = Find<TextBox>(dialog, "txtContent");
+            var ok = Find<Button>(dialog, "btnOk");
+            foreach (var value in new[] { "null", "false", "42", "\"private\"", "[{}]" })
+            {
+                input.Text = value;
+                ok.PerformClick();
+                Assert.True(dialog.Visible);
+                Assert.Equal(DialogResult.None, dialog.DialogResult);
+                Assert.Equal(value, dialog.Content);
+                Assert.Equal("Enter a JSON object for this registration template.", Find<Grouper>(dialog, "grouperCaption").GroupTitle);
+                Assert.Equal(new[] { "GET" }, transport.Requests);
+            }
+            input.Text = corrected;
+            ok.PerformClick();
+        });
+        Assert.Equal(new[] { "GET", "PUT" }, transport.Requests);
+        Assert.Equal(1, transport.ValidatedWrites);
+        Assert.Equal(corrected, transport.Field("BodyTemplate").Value);
+    });
+
+    [Fact]
+    public Task UnchangedStoredScalarOpensAndClosesWithoutWriting() => OnDesktopThread(async () =>
+    {
+        var transport = new RegistrationTransport();
+        transport.Field("BodyTemplate").ReplaceNodes(new XCData("42"));
+        using var http = new HttpClient(transport);
+        using var main = new MainForm("");
+        await WithDialog<TextForm>(main, () => main.EditRegistrationAsync(RegistrationClient(http), RegistrationId, default), dialog =>
+        {
+            Assert.Equal("42", dialog.Content);
+            Find<Button>(dialog, "btnOk").PerformClick();
+            Assert.Equal(DialogResult.OK, dialog.DialogResult);
+        });
+        Assert.Equal(new[] { "GET" }, transport.Requests);
+        Assert.Empty(main.OwnedForms);
+    });
+
+    [Fact]
+    public void JsonObjectRequirementIsScopedToSupportedRegistrationTypes()
+    {
+        const string channel = "https://example.test/channel";
+        Assert.True(RegistrationTemplateEditor.RequiresJsonObject(new FcmV1TemplateRegistrationDescription("token", OriginalTemplate)));
+        Assert.True(RegistrationTemplateEditor.RequiresJsonObject(new AppleTemplateRegistrationDescription(new string('a', 64), OriginalTemplate)));
+        Assert.True(RegistrationTemplateEditor.RequiresJsonObject(new AdmTemplateRegistrationDescription("token", OriginalTemplate)));
+        Assert.True(RegistrationTemplateEditor.RequiresJsonObject(new WindowsTemplateRegistrationDescription(channel, OriginalTemplate)));
+        Assert.True(RegistrationTemplateEditor.RequiresJsonObject(new MpnsTemplateRegistrationDescription(channel, OriginalTemplate)));
+        Assert.False(RegistrationTemplateEditor.RequiresJsonObject(new FcmTemplateRegistrationDescription("token", OriginalTemplate)));
+        Assert.False(RegistrationTemplateEditor.RequiresJsonObject(new BaiduTemplateRegistrationDescription("user", "channel", OriginalTemplate)));
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.PreconditionFailed, "The registration version changed.")]
     [InlineData(HttpStatusCode.Conflict, "HTTP 409. Registration updates may be rate limited. Wait before reopening.")]
@@ -113,6 +172,51 @@ public sealed partial class PilotQueueTests
         Find<Button>(draft, "btnCancel").PerformClick();
         Assert.Equal(new[] { "GET", "PUT", "GET" }, transport.Requests);
         await CloseAsync(main);
+    });
+
+    [Fact]
+    public Task RecoveredRegistrationDraftSurvivesAConnectionSwitchAndStillProtectsExit() => OnDesktopThread(async () =>
+    {
+        var transport = new RegistrationTransport(HttpStatusCode.PreconditionFailed);
+        using var http = new HttpClient(transport);
+        using var main = new MainForm("");
+        main.Show();
+        var previous = new Broker();
+        var replacement = new Broker("replacement.servicebus.windows.net");
+        await ConnectAsync(main, previous);
+        await WithDialog<TextForm>(main, () => main.EditRegistrationAsync(RegistrationClient(http), RegistrationId, default), dialog =>
+        {
+            Find<TextBox>(dialog, "txtContent").Text = EditedTemplate;
+            Find<Button>(dialog, "btnOk").PerformClick();
+        });
+
+        var draft = Assert.IsType<TextForm>(Assert.Single(main.OwnedForms));
+        Assert.Equal(EditedTemplate, draft.Content);
+        Find<TextBox>(draft, "txtContent").AppendText(" ");
+        var log = Find<ListBox>(main, "lstLog").Items.Cast<string>();
+        using (var other = new TextForm("Other editor", "content"))
+        {
+            other.Show(main);
+            await ConnectAsync(main, replacement);
+            Assert.False(previous.Disposed);
+            Assert.Equal("Close the open message or listener windows before switching connections.", log.Last());
+            other.Close();
+        }
+
+        await ConnectAsync(main, replacement);
+        Assert.True(previous.Disposed);
+        Assert.False(replacement.Disposed);
+        Assert.Equal(replacement.FullyQualifiedNamespace, Find<TreeView>(main, "serviceBusTreeView").Nodes[0].Text);
+        Assert.Same(draft, Assert.Single(main.OwnedForms));
+        main.Close();
+        Assert.True(main.Visible);
+        Assert.StartsWith("A registration draft is open.", log.Last());
+        Assert.True(draft.Visible);
+        Assert.Equal(EditedTemplate + " ", draft.Content);
+        Assert.Equal(new[] { "GET", "PUT" }, transport.Requests);
+        draft.Close();
+        await CloseAsync(main);
+        Assert.True(replacement.Disposed);
     });
 
     [Theory]
@@ -182,9 +286,13 @@ public sealed partial class PilotQueueTests
     });
 
     [Theory]
-    [InlineData(HttpStatusCode.PreconditionFailed)]
-    [InlineData(HttpStatusCode.OK)]
-    public Task NormalCloseProtectsPendingRegistrationUpdateAndRecoveredDraft(HttpStatusCode status) => OnDesktopThread(async () =>
+    [InlineData(HttpStatusCode.PreconditionFailed, false, false)]
+    [InlineData(HttpStatusCode.Conflict, false, false)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, false, false)]
+    [InlineData(HttpStatusCode.OK, true, false)]
+    [InlineData(HttpStatusCode.OK, false, false)]
+    [InlineData(HttpStatusCode.OK, false, true)]
+    public Task NormalCloseResumesOnlyAfterAConfirmedRegistrationUpdate(HttpStatusCode status, bool cancel, bool hasDraft) => OnDesktopThread(async () =>
     {
         var sending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -197,7 +305,10 @@ public sealed partial class PilotQueueTests
         using var main = new MainForm("");
         main.Show();
         var log = Find<ListBox>(main, "lstLog").Items;
-        var edit = WithDialog<TextForm>(main, () => main.EditRegistrationAsync(RegistrationClient(http), RegistrationId, default), dialog =>
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        main.FormClosed += (_, _) => closed.TrySetResult();
+        using var operation = new CancellationTokenSource();
+        var edit = WithDialog<TextForm>(main, () => main.EditRegistrationAsync(RegistrationClient(http), RegistrationId, operation.Token), dialog =>
         {
             Assert.Contains("unsaved edits are lost on exit", Find<Grouper>(dialog, "grouperCaption").GroupTitle);
             Find<TextBox>(dialog, "txtContent").Text = EditedTemplate;
@@ -206,30 +317,35 @@ public sealed partial class PilotQueueTests
         try
         {
             await sending.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (hasDraft) TextForm.ShowRegistrationDraft(main, "other", OriginalTemplate);
             main.Close();
             Assert.True(main.Visible);
-            Assert.Equal("Wait for the registration update to finish before closing.", log.Cast<string>().Last());
+            Assert.Equal(hasDraft, main.Enabled);
+            if (!hasDraft) Assert.StartsWith("Closing after the registration update succeeds.", log.Cast<string>().Last());
+            if (cancel) operation.Cancel();
         }
         finally { release.TrySetResult(); }
         await edit;
-        if (status == HttpStatusCode.OK)
-        {
-            Assert.Empty(main.OwnedForms);
-            Assert.Equal("Updated registration " + RegistrationId + ".", log.Cast<string>().Last());
-        }
-        else
-        {
-            var draft = Assert.IsType<TextForm>(Assert.Single(main.OwnedForms));
-            Assert.Equal(EditedTemplate, draft.Content);
-            Find<TextBox>(draft, "txtContent").AppendText(" ");
-            main.Close();
-            Assert.True(main.Visible);
-            Assert.True(draft.Visible);
-            Assert.Equal(EditedTemplate + " ", draft.Content);
-            Assert.StartsWith("A registration draft is open.", log.Cast<string>().Last());
-            Find<Button>(draft, "btnCancel").PerformClick();
-        }
         Assert.Equal(new[] { "GET", "PUT" }, transport.Requests);
+        if (!hasDraft && !cancel && status == HttpStatusCode.OK)
+        {
+            await closed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(main.Visible);
+            return;
+        }
+
+        Assert.True(main.Enabled);
+        Assert.False(closed.Task.IsCompleted);
+        var draft = Assert.IsType<TextForm>(Assert.Single(main.OwnedForms));
+        var expected = hasDraft ? OriginalTemplate : EditedTemplate;
+        Assert.Equal(expected, draft.Content);
+        Find<TextBox>(draft, "txtContent").AppendText(" ");
+        main.Close();
+        Assert.True(main.Visible);
+        Assert.True(draft.Visible);
+        Assert.Equal(expected + " ", draft.Content);
+        Assert.StartsWith("A registration draft is open.", log.Cast<string>().Last());
+        Find<Button>(draft, "btnCancel").PerformClick();
         Assert.DoesNotContain(log.Cast<string>(), message => message.Contains("private"));
         await CloseAsync(main);
     });
@@ -343,6 +459,45 @@ public sealed partial class PilotQueueTests
         Assert.DoesNotContain(log, message => message.Contains("private") || message.Contains("SharedAccessKey"));
         await CloseAsync(main);
     });
+
+    [Fact]
+    public void RegistrationTemplateEditsRoundTripBodyAndAllowClearingTheName()
+    {
+        var template = new FcmV1TemplateRegistrationDescription("synthetic-token", OriginalTemplate) { TemplateName = "original" };
+        Assert.Equal(OriginalTemplate, RegistrationTemplateEditor.ReadBody(template));
+        Assert.True(RegistrationTemplateEditor.UpdateProperty(template, "BodyTemplate", EditedTemplate));
+        Assert.Equal(EditedTemplate, template.BodyTemplate.Value);
+        Assert.Equal("original", template.TemplateName);
+
+        foreach (var name in new[] { "renamed", "", null })
+        {
+            Assert.True(RegistrationTemplateEditor.UpdateProperty(template, "TemplateName", name));
+            Assert.Equal(name, template.TemplateName);
+            Assert.Equal(EditedTemplate, RegistrationTemplateEditor.ReadBody(template));
+        }
+        Assert.Equal("synthetic-token", template.FcmV1RegistrationId);
+    }
+
+    [Fact]
+    public void RegistrationTemplateEditsRejectIncompatibleValuesAndUnrelatedFields()
+    {
+        var template = new FcmV1TemplateRegistrationDescription("synthetic-token", OriginalTemplate)
+        {
+            RegistrationId = RegistrationId, TemplateName = "original"
+        };
+        Assert.False(RegistrationTemplateEditor.UpdateProperty(template, "BodyTemplate", null));
+        Assert.False(RegistrationTemplateEditor.UpdateProperty(template, "BodyTemplate", 42));
+        Assert.False(RegistrationTemplateEditor.UpdateProperty(template, "TemplateName", 42));
+        Assert.False(RegistrationTemplateEditor.UpdateProperty(template, "RegistrationId", "changed"));
+        Assert.Equal(RegistrationId, template.RegistrationId);
+        Assert.Equal(OriginalTemplate, template.BodyTemplate.Value);
+        Assert.Equal("original", template.TemplateName);
+
+        var plain = new FcmV1RegistrationDescription("synthetic-token");
+        Assert.Null(RegistrationTemplateEditor.ReadBody(plain));
+        Assert.False(RegistrationTemplateEditor.UpdateProperty(plain, "BodyTemplate", EditedTemplate));
+        Assert.False(RegistrationTemplateEditor.UpdateProperty(plain, "TemplateName", "new name"));
+    }
 
     [Fact]
     public async Task SubsequentSaveUsesTheReopenedAtomVersion()
