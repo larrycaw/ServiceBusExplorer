@@ -13,7 +13,8 @@
       <HintPath>..\ServiceBusExplorer\Libraries\FastColoredTextBox.dll</HintPath>
     </Reference>
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
-    <PackageReference Include="xunit.v3" />
+    <!-- The .NET 10 Windows workflow runs dotnet test with VSTest. -->
+    <PackageReference Include="xunit.v3.mtp-off" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
     <ProjectReference Include="..\ServiceBusExplorer\ServiceBusExplorer.Pilot.csproj" />
   </ItemGroup>
