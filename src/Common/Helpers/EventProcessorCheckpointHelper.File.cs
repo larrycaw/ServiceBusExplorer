@@ -6,6 +6,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Threading;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 #if NETFRAMEWORK
 using Microsoft.ServiceBus.Messaging;
 #else
@@ -14,6 +15,15 @@ using Lease = ServiceBusExplorer.Helpers.PartitionCheckpoint;
 
 namespace ServiceBusExplorer.Helpers
 {
+    public sealed class AmbiguousCheckpointException : IOException
+    {
+        internal AmbiguousCheckpointException()
+            : base("The checkpoint file has conflicting records at the same sequence number. " +
+                   "Stop other readers, back up the file, and reconcile it against the last confirmed position before retrying.")
+        {
+        }
+    }
+
     public partial class EventProcessorCheckpointHelper
     {
         private static byte[] ReadFile(string path)
@@ -85,13 +95,31 @@ namespace ServiceBusExplorer.Helpers
                     ConsumerGroup = group.First().ConsumerGroup,
                     Leases = group.SelectMany(item => item.Leases ?? new Dictionary<string, Lease>())
                         .Where(pair => pair.Value != null)
-                        .GroupBy(pair => pair.Key)
-                        .ToDictionary(partition => partition.Key, partition => partition
-                            .OrderByDescending(pair => pair.Value.SequenceNumber)
-                            // Equal sequences choose a stable full-lease representation, not file order.
-                            .ThenBy(pair => JsonConvert.SerializeObject(pair.Value), StringComparer.Ordinal)
-                            .First().Value)
+                        .GroupBy(pair => pair.Key, pair => pair.Value)
+                        .ToDictionary(partition => partition.Key, SelectNewestLease)
                 }).ToList();
+        }
+
+        private static Lease SelectNewestLease(IEnumerable<Lease> leases)
+        {
+            // Only a tie at the maximum matters. Older records cannot determine where we resume.
+            var highestSequence = leases.Max(lease => lease.SequenceNumber);
+            using (var newest = leases.Where(lease => lease.SequenceNumber == highestSequence).GetEnumerator())
+            {
+                newest.MoveNext();
+                var selected = newest.Current;
+                if (!newest.MoveNext()) return selected;
+
+                // Compare the typed leases, with partition IDs already normalized from their keys.
+                // Object property order is immaterial; array order and extension data are retained.
+                var selectedObject = JObject.FromObject(selected);
+                do
+                {
+                    if (!JToken.DeepEquals(selectedObject, JObject.FromObject(newest.Current)))
+                        throw new AmbiguousCheckpointException();
+                } while (newest.MoveNext());
+                return selected;
+            }
         }
 
         internal static byte[] SaveSnapshot(string path, byte[] bytes, byte[] expectedHash,

@@ -55,9 +55,9 @@ namespace ServiceBusExplorer.Tests.Helpers
         public void ReadAndSaveMergeEveryPartitionWithStableHighestSequence(string prefix, string identity)
         {
             var first = Item(prefix + ";SharedAccessKeyName=one;SharedAccessKey=synthetic-one",
-                ("0", 5, "50"), ("1", 7, "70"), ("2", 9, "b"));
+                ("0", 5, "50"), ("1", 7, "70"), ("2", 9, "90"));
             var second = Item(prefix + ";SharedAccessKeyName=two;SharedAccessKey=synthetic-two",
-                ("0", 8, "80"), ("3", 4, "40"), ("2", 9, "a"));
+                ("0", 8, "80"), ("3", 4, "40"), ("2", 9, "90"));
             string previous = null;
             foreach (var records in new[] { new[] { first, second }, new[] { second, first } })
             {
@@ -68,7 +68,7 @@ namespace ServiceBusExplorer.Tests.Helpers
                 Assert.Equal(8, leases["0"].SequenceNumber);
                 Assert.Equal("70", leases["1"].Offset);
                 Assert.Equal("40", leases["3"].Offset);
-                Assert.Equal("a", leases["2"].Offset);
+                Assert.Equal("90", leases["2"].Offset);
                 var snapshot = JsonConvert.SerializeObject(leases.OrderBy(pair => pair.Key));
                 if (previous != null) Assert.Equal(previous, snapshot);
                 previous = snapshot;
@@ -81,6 +81,75 @@ namespace ServiceBusExplorer.Tests.Helpers
                 Assert.Equal(4, EventProcessorCheckpointHelper.GetLease(identity, "hub", "$Default").Count);
             }
         }
+
+        [Fact]
+        public void HighestSequenceIgnoresOlderConflictsAndCollapsesEquivalentCopies()
+        {
+
+            const string older = """{"Offset":"10","SequenceNumber":1}""";
+            const string otherOlder = """{"Offset":"11","SequenceNumber":1}""";
+            const string newest = """{"Offset":"20","SequenceNumber":2,"Meta":{"A":1,"B":[2,3]}}""";
+            const string sameNewest = """{"Meta":{"B":[2,3],"A":1},"SequenceNumber":2,"Offset":"20","PartitionId":"0"}""";
+            File.WriteAllText(FilePath, "[" + TieRecord(older) + "," + TieRecord(otherOlder) + "," +
+                TieRecord(newest) + "," + TieRecord(sameNewest) + "]");
+
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            EventProcessorCheckpointHelper.WriteCheckpoints();
+
+            var saved = Assert.Single(Newtonsoft.Json.Linq.JArray.Parse(File.ReadAllText(FilePath)));
+            Assert.Equal("20", (string)saved["leases"]["0"]["Offset"]);
+            Assert.Equal(3, (int)saved["leases"]["0"]["Meta"]["B"][1]);
+        }
+
+        [Theory]
+        [InlineData(false, """{"Offset":"10","SequenceNumber":1,"Meta":{"A":2}}""")]
+        [InlineData(true, """{"Offset":"10","SequenceNumber":1,"Meta":{"A":2}}""")]
+        [InlineData(false, """{"Offset":"11","SequenceNumber":1,"Meta":{"A":1}}""")]
+        [InlineData(true, """{"Offset":"11","SequenceNumber":1,"Meta":{"A":1}}""")]
+        [InlineData(false, """{"Offset":"-1","SequenceNumber":1,"Meta":{"A":1}}""")]
+        [InlineData(true, """{"Offset":"-1","SequenceNumber":1,"Meta":{"A":1}}""")]
+        public void ConflictingNewestCheckpointsRejectLoadWithoutChangingFile(bool reverse, string conflicting)
+        {
+
+            const string original = """{"Offset":"10","SequenceNumber":1,"Meta":{"A":1}}""";
+            var first = TieRecord(reverse ? conflicting : original);
+            var second = TieRecord(reverse ? original : conflicting);
+            File.WriteAllText(FilePath, "[" + first + "," + second + "]");
+            var before = File.ReadAllBytes(FilePath);
+
+            var error = Assert.Throws<AmbiguousCheckpointException>(EventProcessorCheckpointHelper.ReadCheckpoints);
+            Assert.Contains("same sequence number", error.Message);
+            EventProcessorCheckpointHelper.WriteCheckpointsOnClose();
+            Assert.Equal(before, File.ReadAllBytes(FilePath));
+        }
+
+        [Fact]
+        public void ConflictIntroducedBeforeSavePreservesFileAndPendingUnrelatedPartition()
+        {
+
+            const string original = """{"Offset":"10","SequenceNumber":1}""";
+            const string conflicting = """{"Offset":"11","SequenceNumber":1}""";
+            var clean = "[" + TieRecord(original) + "]";
+            File.WriteAllText(FilePath, clean);
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            EventProcessorCheckpointHelper.SetLease("plain", "hub", "group", "1",
+                new Lease { PartitionId = "1", SequenceNumber = 2, Offset = "20" });
+
+            File.WriteAllText(FilePath, "[" + TieRecord(original) + "," + TieRecord(conflicting) + "]");
+            var before = File.ReadAllBytes(FilePath);
+            Assert.Throws<AmbiguousCheckpointException>(EventProcessorCheckpointHelper.WriteCheckpointsOnClose);
+            Assert.Equal(before, File.ReadAllBytes(FilePath));
+            Assert.Equal("20", EventProcessorCheckpointHelper.GetLease("plain", "hub", "group", "1").Offset);
+
+            File.WriteAllText(FilePath, clean);
+            EventProcessorCheckpointHelper.WriteCheckpointsOnClose();
+            var saved = Assert.Single(Newtonsoft.Json.Linq.JArray.Parse(File.ReadAllText(FilePath)));
+            Assert.Equal("10", (string)saved["leases"]["0"]["Offset"]);
+            Assert.Equal("20", (string)saved["leases"]["1"]["Offset"]);
+        }
+
+        private static string TieRecord(string lease) =>
+            """{"namespace":"plain","eventHub":"hub","consumerGroup":"group","leases":{"0":""" + lease + "}}";
 
         [Fact]
         public void RemovedIdentitiesPersistAsEmptyArrayAndClearOldMap()

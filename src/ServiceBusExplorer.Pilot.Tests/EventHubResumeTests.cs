@@ -19,6 +19,75 @@ public class PilotCheckpointFileCollection { }
 [Collection("Pilot checkpoint file")]
 public class EventHubResumeTests
 {
+    [Fact]
+    public void HighestSequenceIgnoresOlderConflictsAndCollapsesEquivalentCopies()
+    {
+        using var file = new IsolatedCheckpoints();
+        const string older = """{"Offset":"10","SequenceNumber":1}""";
+        const string otherOlder = """{"Offset":"11","SequenceNumber":1}""";
+        const string newest = """{"Offset":"20","SequenceNumber":2,"Meta":{"A":1,"B":[2,3]}}""";
+        const string sameNewest = """{"Meta":{"B":[2,3],"A":1},"SequenceNumber":2,"Offset":"20","PartitionId":"0"}""";
+        File.WriteAllText(file.Path, "[" + TieRecord(older) + "," + TieRecord(otherOlder) + "," +
+            TieRecord(newest) + "," + TieRecord(sameNewest) + "]");
+
+        EventProcessorCheckpointHelper.ReadCheckpoints();
+        EventProcessorCheckpointHelper.WriteCheckpoints();
+
+        var saved = Assert.Single(Newtonsoft.Json.Linq.JArray.Parse(File.ReadAllText(file.Path)));
+        Assert.Equal("20", (string)saved["leases"]["0"]["Offset"]);
+        Assert.Equal(3, (int)saved["leases"]["0"]["Meta"]["B"][1]);
+    }
+
+    [Theory]
+    [InlineData(false, """{"Offset":"10","SequenceNumber":1,"Meta":{"A":2}}""")]
+    [InlineData(true, """{"Offset":"10","SequenceNumber":1,"Meta":{"A":2}}""")]
+    [InlineData(false, """{"Offset":"11","SequenceNumber":1,"Meta":{"A":1}}""")]
+    [InlineData(true, """{"Offset":"11","SequenceNumber":1,"Meta":{"A":1}}""")]
+    [InlineData(false, """{"Offset":"-1","SequenceNumber":1,"Meta":{"A":1}}""")]
+    [InlineData(true, """{"Offset":"-1","SequenceNumber":1,"Meta":{"A":1}}""")]
+    public void ConflictingNewestCheckpointsRejectLoadWithoutChangingFile(bool reverse, string conflicting)
+    {
+        using var file = new IsolatedCheckpoints();
+        const string original = """{"Offset":"10","SequenceNumber":1,"Meta":{"A":1}}""";
+        var first = TieRecord(reverse ? conflicting : original);
+        var second = TieRecord(reverse ? original : conflicting);
+        File.WriteAllText(file.Path, "[" + first + "," + second + "]");
+        var before = File.ReadAllBytes(file.Path);
+
+        var error = Assert.Throws<AmbiguousCheckpointException>(EventProcessorCheckpointHelper.ReadCheckpoints);
+        Assert.Contains("same sequence number", error.Message);
+        EventProcessorCheckpointHelper.WriteCheckpointsOnClose();
+        Assert.Equal(before, File.ReadAllBytes(file.Path));
+    }
+
+    [Fact]
+    public void ConflictIntroducedBeforeSavePreservesFileAndPendingUnrelatedPartition()
+    {
+        using var file = new IsolatedCheckpoints();
+        const string original = """{"Offset":"10","SequenceNumber":1}""";
+        const string conflicting = """{"Offset":"11","SequenceNumber":1}""";
+        var clean = "[" + TieRecord(original) + "]";
+        File.WriteAllText(file.Path, clean);
+        EventProcessorCheckpointHelper.ReadCheckpoints();
+        EventProcessorCheckpointHelper.SetLease("plain", "hub", "group", "1",
+            new PartitionCheckpoint { PartitionId = "1", SequenceNumber = 2, Offset = "20" });
+
+        File.WriteAllText(file.Path, "[" + TieRecord(original) + "," + TieRecord(conflicting) + "]");
+        var before = File.ReadAllBytes(file.Path);
+        Assert.Throws<AmbiguousCheckpointException>(EventProcessorCheckpointHelper.WriteCheckpointsOnClose);
+        Assert.Equal(before, File.ReadAllBytes(file.Path));
+        Assert.Equal("20", EventProcessorCheckpointHelper.GetLease("plain", "hub", "group", "1").Offset);
+
+        File.WriteAllText(file.Path, clean);
+        EventProcessorCheckpointHelper.WriteCheckpointsOnClose();
+        var saved = Assert.Single(Newtonsoft.Json.Linq.JArray.Parse(File.ReadAllText(file.Path)));
+        Assert.Equal("10", (string)saved["leases"]["0"]["Offset"]);
+        Assert.Equal("20", (string)saved["leases"]["1"]["Offset"]);
+    }
+
+    private static string TieRecord(string lease) =>
+        """{"namespace":"plain","eventHub":"hub","consumerGroup":"group","leases":{"0":""" + lease + "}}";
+
     [Theory]
     [InlineData(true, true)]
     [InlineData(false, false)]

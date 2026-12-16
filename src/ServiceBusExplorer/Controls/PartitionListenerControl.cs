@@ -863,6 +863,11 @@ namespace ServiceBusExplorer.Controls
             if (refreshFromFile)
             {
                 try { EventProcessorCheckpointHelper.ReadCheckpoints(); }
+                catch (AmbiguousCheckpointException error)
+                {
+                    report("No reader started. " + error.Message);
+                    return null;
+                }
                 catch (Exception)
                 {
                     report("No reader started. Check checkpoint file access and reconcile changes from other sessions before starting again.");
