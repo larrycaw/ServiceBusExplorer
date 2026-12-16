@@ -35,12 +35,12 @@ public sealed class DesktopBrowserCredentialTests
         using var entra = new OfflineEntra();
         var credential = entra.Connect(Tenant);
         entra.WaitForLogin = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously).Task;
-        using var cancellation = new CancellationTokenSource();
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
 
         var request = Task.Run(() => Record.Exception(() => credential.GetToken(Discovery, cancellation.Token)));
-        var completed = await Task.WhenAny(request, Task.Delay(TimeSpan.FromSeconds(1)));
+        var completed = await Task.WhenAny(request, Task.Delay(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken));
         if (completed != request) cancellation.Cancel();
-        var error = await request.WaitAsync(TimeSpan.FromSeconds(2));
+        var error = await request.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
 
         Assert.Equal("Microsoft Entra sign-in requires asynchronous Service Bus operations.",
             Assert.IsType<AuthenticationFailedException>(error).Message);
@@ -58,10 +58,10 @@ public sealed class DesktopBrowserCredentialTests
         using var entra = new OfflineEntra();
         var credential = entra.Connect(tenant);
 
-        var discovery = await credential.GetTokenAsync(Discovery, default);
-        Assert.Equal(discovery.Token, (await credential.GetTokenAsync(Discovery, default)).Token);
-        var peek = await credential.GetTokenAsync(Messaging, default);
-        var next = await credential.GetTokenAsync(Messaging, default);
+        var discovery = await credential.GetTokenAsync(Discovery, TestContext.Current.CancellationToken);
+        Assert.Equal(discovery.Token, (await credential.GetTokenAsync(Discovery, TestContext.Current.CancellationToken)).Token);
+        var peek = await credential.GetTokenAsync(Messaging, TestContext.Current.CancellationToken);
+        var next = await credential.GetTokenAsync(Messaging, TestContext.Current.CancellationToken);
 
         var login = Assert.Single(entra.BrowserRequests);
         var defaults = new InteractiveBrowserCredentialOptions();
@@ -93,11 +93,11 @@ public sealed class DesktopBrowserCredentialTests
     {
         using var entra = new OfflineEntra();
         var credential = entra.Connect(Tenant);
-        var messaging = await credential.GetTokenAsync(Messaging, default);
-        var discovery = await credential.GetTokenAsync(Discovery, default);
+        var messaging = await credential.GetTokenAsync(Messaging, TestContext.Current.CancellationToken);
+        var discovery = await credential.GetTokenAsync(Discovery, TestContext.Current.CancellationToken);
 
         Assert.NotEqual(messaging.Token, discovery.Token);
-        Assert.Equal(discovery.Token, (await credential.GetTokenAsync(Discovery, default)).Token);
+        Assert.Equal(discovery.Token, (await credential.GetTokenAsync(Discovery, TestContext.Current.CancellationToken)).Token);
         Assert.Single(entra.BrowserRequests);
         Assert.Equal(2, entra.TokenRequests.Count);
         Assert.Equal("refresh_token", entra.TokenRequests.Last()["grant_type"]);
@@ -113,11 +113,11 @@ public sealed class DesktopBrowserCredentialTests
         using var http = new HttpClient(service);
         var admin = new ServiceBusAdministrationClient("offline.invalid", credential,
             new ServiceBusAdministrationClientOptions { Transport = new HttpClientTransport(http) });
-        await foreach (var _ in admin.GetQueuesAsync()) { }
-        var peek = await credential.GetTokenAsync(Messaging, default);
+        await foreach (var _ in admin.GetQueuesAsync(TestContext.Current.CancellationToken)) { }
+        var peek = await credential.GetTokenAsync(Messaging, TestContext.Current.CancellationToken);
 
-        await foreach (var _ in admin.GetQueuesAsync()) { }
-        var again = await credential.GetTokenAsync(Messaging, default);
+        await foreach (var _ in admin.GetQueuesAsync(TestContext.Current.CancellationToken)) { }
+        var again = await credential.GetTokenAsync(Messaging, TestContext.Current.CancellationToken);
 
         Assert.Single(entra.BrowserRequests);
         Assert.Equal(new[] { "token-1", "token-1", "token-3" }, service.Tokens);
@@ -132,11 +132,11 @@ public sealed class DesktopBrowserCredentialTests
     {
         using var entra = new OfflineEntra();
         var credential = entra.Connect(Tenant);
-        await credential.GetTokenAsync(Discovery, default);
+        await credential.GetTokenAsync(Discovery, TestContext.Current.CancellationToken);
         entra.RefreshError = "interaction_required";
 
         const string claims = """{"access_token":{"acrs":{"values":["c1"]}}}""";
-        await credential.GetTokenAsync(new TokenRequestContext([Scope], claims: claims, isCaeEnabled: true), default);
+        await credential.GetTokenAsync(new TokenRequestContext([Scope], claims: claims, isCaeEnabled: true), TestContext.Current.CancellationToken);
 
         Assert.Equal(2, entra.BrowserRequests.Count);
         var challenge = entra.BrowserRequests.Last();
@@ -153,12 +153,12 @@ public sealed class DesktopBrowserCredentialTests
     {
         using var entra = new OfflineEntra();
         var credential = entra.Connect(Tenant);
-        await credential.GetTokenAsync(Messaging, default);
+        await credential.GetTokenAsync(Messaging, TestContext.Current.CancellationToken);
         entra.RefreshError = "interaction_required";
         entra.RefreshClaims = """{"access_token":{"acrs":{"values":["c2"]},"xms_cc":{"values":["other"]}}}""";
         entra.DenyAuthorizationCode = denyRetry;
 
-        var retry = credential.GetTokenAsync(Discovery, default).AsTask();
+        var retry = credential.GetTokenAsync(Discovery, TestContext.Current.CancellationToken).AsTask();
         if (denyRetry)
             await Assert.ThrowsAsync<AuthenticationFailedException>(() => retry);
         else
@@ -184,7 +184,7 @@ public sealed class DesktopBrowserCredentialTests
         const string claims = """{"access_token":{"acrs":{"values":["c1"]},"xms_cc":{"values":["other"]}}}""";
         var request = new TokenRequestContext([Scope], claims: claims, isCaeEnabled: false);
 
-        await credential.GetTokenAsync(request, default);
+        await credential.GetTokenAsync(request, TestContext.Current.CancellationToken);
 
         Assert.Equal(claims, Assert.Single(entra.BrowserRequests)["claims"]);
         Assert.Equal(claims, Assert.Single(entra.TokenRequests)["claims"]);
@@ -204,7 +204,7 @@ public sealed class DesktopBrowserCredentialTests
         var credential = entra.Connect(Tenant);
         var claims = "{\"access_token\":{\"xms_cc\":{\"values\":" + values + "}}}";
         var request = new TokenRequestContext([Scope], claims: claims, isCaeEnabled: cae);
-        var error = await Assert.ThrowsAsync<AuthenticationFailedException>(() => credential.GetTokenAsync(request, default).AsTask());
+        var error = await Assert.ThrowsAsync<AuthenticationFailedException>(() => credential.GetTokenAsync(request, TestContext.Current.CancellationToken).AsTask());
         Assert.Equal("Microsoft Entra returned an invalid claims challenge.", error.Message);
         Assert.Empty(entra.BrowserRequests);
         Assert.Empty(entra.TokenRequests);
@@ -217,12 +217,12 @@ public sealed class DesktopBrowserCredentialTests
     {
         using var entra = new OfflineEntra();
         var credential = entra.Connect(Tenant);
-        await credential.GetTokenAsync(cae ? Messaging : Discovery, default);
+        await credential.GetTokenAsync(cae ? Messaging : Discovery, TestContext.Current.CancellationToken);
         entra.RefreshError = "interaction_required";
         entra.RefreshClaims = """{"access_token":{"xms_cc":{"values":["CP1",{"private":true}]}}}""";
 
         var error = await Assert.ThrowsAsync<AuthenticationFailedException>(() =>
-            credential.GetTokenAsync(cae ? Discovery : Messaging, default).AsTask());
+            credential.GetTokenAsync(cae ? Discovery : Messaging, TestContext.Current.CancellationToken).AsTask());
         Assert.Equal("Microsoft Entra returned an invalid claims challenge.", error.Message);
         Assert.Single(entra.BrowserRequests);
         Assert.Equal(2, entra.TokenRequests.Count);
@@ -233,10 +233,10 @@ public sealed class DesktopBrowserCredentialTests
     {
         using var entra = new OfflineEntra();
         var credential = entra.Connect("");
-        await credential.GetTokenAsync(Discovery, default);
+        await credential.GetTokenAsync(Discovery, TestContext.Current.CancellationToken);
         entra.RefreshError = "access_denied";
 
-        var error = await Assert.ThrowsAsync<AuthenticationFailedException>(() => credential.GetTokenAsync(Messaging, default).AsTask());
+        var error = await Assert.ThrowsAsync<AuthenticationFailedException>(() => credential.GetTokenAsync(Messaging, TestContext.Current.CancellationToken).AsTask());
 
         Assert.Single(entra.BrowserRequests);
         Assert.DoesNotContain("private", error.ToString());
@@ -247,11 +247,11 @@ public sealed class DesktopBrowserCredentialTests
     {
         using var entra = new OfflineEntra();
         var credential = entra.Connect(Tenant);
-        await credential.GetTokenAsync(Discovery, default);
+        await credential.GetTokenAsync(Discovery, TestContext.Current.CancellationToken);
         entra.RefreshError = "interaction_required";
         entra.User = Guid.NewGuid().ToString();
 
-        var error = await Assert.ThrowsAsync<AuthenticationFailedException>(() => credential.GetTokenAsync(Messaging, default).AsTask());
+        var error = await Assert.ThrowsAsync<AuthenticationFailedException>(() => credential.GetTokenAsync(Messaging, TestContext.Current.CancellationToken).AsTask());
 
         Assert.Equal("Reconnect to change the signed-in account.", error.Message);
         Assert.Equal(2, entra.BrowserRequests.Count);
@@ -264,7 +264,7 @@ public sealed class DesktopBrowserCredentialTests
         var credential = entra.Connect(Tenant);
         var invalid = new TokenRequestContext([Scope], claims: """{"access_token":"private"}""", isCaeEnabled: true);
 
-        var error = await Assert.ThrowsAsync<AuthenticationFailedException>(() => credential.GetTokenAsync(invalid, default).AsTask());
+        var error = await Assert.ThrowsAsync<AuthenticationFailedException>(() => credential.GetTokenAsync(invalid, TestContext.Current.CancellationToken).AsTask());
 
         Assert.DoesNotContain("private", error.ToString());
         Assert.Empty(entra.BrowserRequests);
@@ -278,16 +278,28 @@ public sealed class DesktopBrowserCredentialTests
         var credential = entra.Connect(Tenant);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         entra.WaitForLogin = release.Task;
-        var connect = credential.GetTokenAsync(Discovery, default);
-        var peek = credential.GetTokenAsync(Messaging, default);
+        var testCancellation = TestContext.Current.CancellationToken;
+        var timeout = TimeSpan.FromSeconds(5);
+        var connect = credential.GetTokenAsync(Discovery, testCancellation).AsTask();
+        var peek = credential.GetTokenAsync(Messaging, testCancellation).AsTask();
         using var cancel = new CancellationTokenSource();
-        var abandoned = credential.GetTokenAsync(Messaging, cancel.Token);
-        cancel.Cancel();
-        release.SetResult();
+        try
+        {
+            var abandoned = credential.GetTokenAsync(Messaging, cancel.Token).AsTask();
+            cancel.Cancel();
+            // Keep the first sign-in blocked until the canceled waiter has exited.
+            var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => abandoned.WaitAsync(timeout, testCancellation));
+            Assert.True(abandoned.IsCanceled);
+            Assert.Equal(cancel.Token, error.CancellationToken);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
 
-        await connect;
-        Assert.Equal("token-2", (await peek).Token);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => abandoned.AsTask());
+        await connect.WaitAsync(timeout, testCancellation);
+        Assert.Equal("token-2", (await peek.WaitAsync(timeout, testCancellation)).Token);
         Assert.Single(entra.BrowserRequests);
         Assert.Equal(2, entra.TokenRequests.Count);
     }
@@ -298,11 +310,11 @@ public sealed class DesktopBrowserCredentialTests
         using var entra = new OfflineEntra();
         var first = entra.Connect(Tenant);
         var second = entra.Connect(Tenant);
-        await first.GetTokenAsync(Discovery, default);
-        await second.GetTokenAsync(Discovery, default);
+        await first.GetTokenAsync(Discovery, TestContext.Current.CancellationToken);
+        await second.GetTokenAsync(Discovery, TestContext.Current.CancellationToken);
         var otherTenant = new TokenRequestContext([Scope], tenantId: Guid.NewGuid().ToString());
 
-        await Assert.ThrowsAsync<AuthenticationFailedException>(() => first.GetTokenAsync(otherTenant, default).AsTask());
+        await Assert.ThrowsAsync<AuthenticationFailedException>(() => first.GetTokenAsync(otherTenant, TestContext.Current.CancellationToken).AsTask());
 
         Assert.Equal(2, entra.BrowserRequests.Count);
         Assert.All(entra.TokenRequests, request => Assert.Equal("authorization_code", request["grant_type"]));

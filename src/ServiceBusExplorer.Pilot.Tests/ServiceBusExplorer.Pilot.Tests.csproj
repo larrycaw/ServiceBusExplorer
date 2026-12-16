@@ -2,7 +2,9 @@
   <PropertyGroup>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
+    <OutputType>Exe</OutputType>
     <IsTestProject>true</IsTestProject>
+    <UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
@@ -11,9 +13,8 @@
     <Reference Include="FastColoredTextBox">
       <HintPath>..\ServiceBusExplorer\Libraries\FastColoredTextBox.dll</HintPath>
     </Reference>
-    <PackageReference Include="Microsoft.NET.Test.Sdk" />
-    <PackageReference Include="xunit" />
-    <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
+    <PackageReference Include="xunit.v3.mtp-v2" />
+    <PackageReference Include="Microsoft.Testing.Extensions.TrxReport" />
     <ProjectReference Include="..\ServiceBusExplorer\ServiceBusExplorer.Pilot.csproj" />
   </ItemGroup>
 </Project>
