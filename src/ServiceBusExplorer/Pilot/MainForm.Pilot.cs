@@ -57,13 +57,43 @@ namespace ServiceBusExplorer.Forms
             }
         }
 
-        public MainForm(string logMessage) : this()
+        private readonly Func<string, Azure.Identity.InteractiveBrowserCredentialOptions, DesktopServiceBusConnection> createEntraConnection;
+        private readonly TimeSpan entraDiscoveryTimeout;
+
+        public MainForm(string logMessage) : this(logMessage, DesktopEntraConnection.Create, TimeSpan.FromMinutes(3)) { }
+
+        internal MainForm(string logMessage,
+            Func<string, Azure.Identity.InteractiveBrowserCredentialOptions, DesktopServiceBusConnection> createEntraConnection,
+            TimeSpan entraDiscoveryTimeout) : this()
         {
+            this.createEntraConnection = createEntraConnection;
+            this.entraDiscoveryTimeout = entraDiscoveryTimeout;
             ThemeManager.RegisterComponents(components);
-            connectUsingEntraToolStripMenuItem.Visible = false;
+            ConfigureConnectionMenu();
+            ConfigureActionsAndView();
+            ConfigureQueueMenu();
+            ConfigureTopicMenu();
+            ConfigureSubscriptionMenu();
+            ConfigureEntityNavigation();
+            ConfigureDashboard();
+            toolStripStatusLabel.Text = ".NET 10 Windows pilot";
+            UpdateSelection();
+            WriteToLog(logMessage);
+            WriteToLog("Use File > Connect with a namespace SAS connection string. Select a queue or expand Topics to peek a subscription.");
+        }
+
+        private void ConfigureConnectionMenu()
+        {
+            connectUsingEntraToolStripMenuItem.Text = "Connect with Microsoft Entra";
+            connectUsingEntraToolStripMenuItem.DropDownItems.Add("System browser", null, async (_, __) => await ConnectEntraAsync(false));
+            connectUsingEntraToolStripMenuItem.DropDownItems.Add("Windows broker", null, async (_, __) => await ConnectEntraAsync(true));
             savedConnectionsToolStripMenuItem.Visible = false;
             logOutFromEntraToolStripMenuItem.Visible = false;
             manageArmEventHubMenuItem.Visible = false;
+        }
+
+        private void ConfigureActionsAndView()
+        {
             optionsToolStripMenuItem.Visible = false;
             linkLabelNewVersionAvailable.Visible = false;
             actionsToolStripMenuItem.DropDownItems.Clear();
@@ -73,10 +103,18 @@ namespace ServiceBusExplorer.Forms
             foreach (ThemeMode mode in Enum.GetValues(typeof(ThemeMode)))
                 theme.DropDownItems.Add(mode.ToString(), null, (_, __) => ThemeManager.SetThemeMode(mode));
             viewToolStripMenuItem.DropDownItems.Add(theme);
+        }
+
+        private void ConfigureQueueMenu()
+        {
             queueContextMenuStrip.Items.Clear();
             queueContextMenuStrip.Items.Add("Peek message", null, async (_, __) => await PeekMessageAsync());
             queueContextMenuStrip.Items.Add("Compose message", null, sendMessage_Click);
             queueContextMenuStrip.Items.Add("Create listener", null, createEntityListenerMenuItem_Click);
+        }
+
+        private void ConfigureTopicMenu()
+        {
             topicContextMenuStrip.Items.Clear();
             topicContextMenuStrip.Opening += (_, e) =>
             {
@@ -89,6 +127,10 @@ namespace ServiceBusExplorer.Forms
                     topicMenuTarget == serviceBusTreeView.SelectedNode)
                     MessageForm.CreateTopicComposer(topicMenuTarget.Topic, connection, WriteToLog).Show(this);
             });
+        }
+
+        private void ConfigureSubscriptionMenu()
+        {
             subscriptionContextMenuStrip.Items.Clear();
             subscriptionContextMenuStrip.Opening += (_, e) =>
             {
@@ -107,6 +149,10 @@ namespace ServiceBusExplorer.Forms
                 var listener = new SubscriptionListener(connection, target.Topic, target.Name);
                 ShowListener(listener, $"Listener for {target.Topic}/Subscriptions/{target.Name}", listener.ShutdownAsync);
             });
+        }
+
+        private void ConfigureEntityNavigation()
+        {
             serviceBusTreeView.AfterSelect += (_, __) => UpdateSelection();
             serviceBusTreeView.AfterExpand += async (_, e) =>
             {
@@ -120,6 +166,10 @@ namespace ServiceBusExplorer.Forms
                     await PeekMessageAsync();
                 }
             };
+        }
+
+        private void ConfigureDashboard()
+        {
             dashboardControl.OnRefreshRequested = RefreshQueuesAsync;
             dashboardControl.OnSyncWithTreeViewChanged = () => dashboardControl.ApplyFilter(filterTreeViewTextBox.Text);
             dashboardControl.OnRowSelected = dashboardControl.OnRowDoubleClicked = (name, type) =>
@@ -134,10 +184,6 @@ namespace ServiceBusExplorer.Forms
                 // Clearing SelectedNode does not raise AfterSelect.
                 UpdateSelection();
             };
-            toolStripStatusLabel.Text = ".NET 10 Windows pilot";
-            UpdateSelection();
-            WriteToLog(logMessage);
-            WriteToLog("Use File > Connect with a namespace SAS connection string. Select a queue or expand Topics to peek a subscription.");
         }
 
         public void WriteToLog(string message, bool async = true)
@@ -164,6 +210,26 @@ namespace ServiceBusExplorer.Forms
             await ConnectAsync(connectionString);
         }
 
+        internal enum SignInMethod { NamespaceSas, SystemBrowser, WindowsBroker }
+
+        private async Task ConnectEntraAsync(bool useBroker)
+        {
+            if (!CanStartConnectionChange()) return;
+            using var prompt = new ParameterForm("Connect with Microsoft Entra", new[] { "Public Azure namespace name", "Tenant ID (optional)" },
+                new[] { "", "" }, new[] { false, true });
+            if (prompt.ShowDialog(this) != DialogResult.OK) return;
+            try
+            {
+                var host = DesktopEntraConnection.NamespaceHost(prompt.ParameterValues[0]);
+                var options = DesktopEntraConnection.CredentialOptions(prompt.ParameterValues[1], useBroker, Handle);
+                await ConnectAsync(() => createEntraConnection(host, options),
+                    (candidate, token) => DesktopEntraConnection.DiscoverQueuesAsync(candidate, entraDiscoveryTimeout, token),
+                    useBroker ? SignInMethod.WindowsBroker : SignInMethod.SystemBrowser);
+            }
+            catch (DesktopEntraConnection.InputException ex) { WriteToLog(ex.Message); }
+            catch (ArgumentException) { WriteToLog("Microsoft Entra setup failed. Check the sign-in method and reconnect."); }
+        }
+
         private Task ConnectAsync(string connectionString)
         {
             return ConnectAsync(() => new DesktopServiceBusConnection(connectionString),
@@ -171,18 +237,22 @@ namespace ServiceBusExplorer.Forms
         }
 
         internal Task ConnectAsync(Func<DesktopServiceBusConnection> createConnection,
-            Func<DesktopServiceBusConnection, CancellationToken, Task<IReadOnlyList<string>>> discoverQueues)
+            Func<DesktopServiceBusConnection, CancellationToken, Task<IReadOnlyList<string>>> discoverQueues,
+            SignInMethod method = SignInMethod.NamespaceSas)
         {
-            if (closing)
-                return Task.CompletedTask;
+            if (!CanStartConnectionChange()) return Task.CompletedTask;
+            return pendingConnectionChange = SwitchConnectionAsync(createConnection, discoverQueues, method);
+        }
+
+        private bool CanStartConnectionChange()
+        {
+            if (closing) return false;
             if (!pendingConnectionChange.IsCompleted)
             {
                 WriteToLog("A connection change is already in progress. Wait for it to finish before connecting again.");
-                return Task.CompletedTask;
+                return false;
             }
-            if (HasOpenConnectionWindows())
-                return Task.CompletedTask;
-            return pendingConnectionChange = SwitchConnectionAsync(createConnection, discoverQueues);
+            return !HasOpenConnectionWindows();
         }
 
         private bool HasOpenConnectionWindows()
@@ -193,9 +263,10 @@ namespace ServiceBusExplorer.Forms
         }
 
         private async Task SwitchConnectionAsync(Func<DesktopServiceBusConnection> createConnection,
-            Func<DesktopServiceBusConnection, CancellationToken, Task<IReadOnlyList<string>>> discoverQueues)
+            Func<DesktopServiceBusConnection, CancellationToken, Task<IReadOnlyList<string>>> discoverQueues, SignInMethod method)
         {
             DesktopServiceBusConnection release = null;
+            var installed = false;
             Task[] readsToDrain = Array.Empty<Task>();
             try
             {
@@ -203,39 +274,85 @@ namespace ServiceBusExplorer.Forms
                 var names = await discoverQueues(candidate, lifetime.Token);
                 // Discovery yields the UI thread. A peek, editor or listener can open on the old connection.
                 if (closing || HasOpenConnectionWindows()) return;
-                release = connection;
                 readsToDrain = pendingConnectionReads.ToArray();
+                release = connection;
                 connection = candidate;
+                installed = true;
                 serviceBusTreeView.SelectedNode = null;
                 dashboardControl.ShowQueues(Array.Empty<Azure.Messaging.ServiceBus.Administration.QueueRuntimeProperties>(), filterTreeViewTextBox.Text);
                 ShowEntityTree(names);
                 await RefreshDashboardAsync();
             }
-            catch (ArgumentException)
+            catch (Exception) when (installed)
             {
-                if (!closing) WriteToLog("Enter a namespace SAS connection string with a shared access key name and key.");
-            }
-            catch (FormatException)
-            {
-                if (!closing) WriteToLog("Enter a valid namespace SAS connection string.");
-            }
-            catch (Azure.RequestFailedException ex)
-            {
-                if (!closing) WriteToLog($"Queue discovery failed (HTTP {ex.Status}). Check the namespace and SAS policy permissions.");
+                if (closing) return;
+                // The new connection owns subsequent refreshes. Do not leave targets from
+                // the old namespace usable if presentation stopped partway through.
+                topics = null;
+                queues.Clear();
+                queueGroup = null;
+                serviceBusTreeView.Nodes.Clear();
+                UpdateSelection();
+                WriteToLog("Connected, but the namespace view could not be updated. Refresh to reload the view.");
             }
             catch (Exception ex)
             {
-                if (!closing) WriteToLog($"Connection failed ({ex.GetType().Name}).");
+                if (!closing) WriteToLog(ConnectionFailureMessage(method, ex));
             }
             finally
             {
-                if (release != null)
-                {
-                    try { await Task.WhenAll(readsToDrain); }
-                    catch { /* The original read handlers report errors for the active connection. */ }
-                    await release.DisposeAsync();
-                }
+                if (release != null) await ReleaseConnectionAsync(release, readsToDrain, installed);
             }
+        }
+
+        private async Task ReleaseConnectionAsync(DesktopServiceBusConnection release, Task[] readsToDrain, bool installed)
+        {
+            try { await Task.WhenAll(readsToDrain); }
+            catch { /* The original read handlers report errors for the active connection. */ }
+            try { await release.DisposeAsync(); }
+            catch (Exception)
+            {
+                if (!closing) WriteToLog(installed
+                    ? "Connected, but the previous connection could not be closed."
+                    : "The unused connection could not be closed. The active connection was unchanged.");
+            }
+        }
+
+        private static string ConnectionFailureMessage(SignInMethod method, Exception error)
+        {
+            if (method == SignInMethod.NamespaceSas)
+            {
+                if (error is ArgumentException) return "Enter a namespace SAS connection string with a shared access key name and key.";
+                if (error is FormatException) return "Enter a valid namespace SAS connection string.";
+            }
+            else
+            {
+                if (error is ArgumentException) return "The Service Bus client could not be configured.";
+                var guidance = EntraFailureMessage(method, error);
+                if (guidance != null) return guidance;
+            }
+            if (error is Azure.RequestFailedException request)
+            {
+                var hint = method == SignInMethod.NamespaceSas ? "SAS policy" : "discovery";
+                return $"Queue discovery failed (HTTP {request.Status}). Check the namespace and {hint} permissions.";
+            }
+            return $"Connection failed ({error.GetType().Name}).";
+        }
+
+        private static string EntraFailureMessage(SignInMethod method, Exception error)
+        {
+            if (method == SignInMethod.WindowsBroker && DesktopEntraConnection.IsBrokerLoadFailure(error))
+                return "Windows broker could not load or initialize its native component. " +
+                    "Restore the complete Windows x64 pilot build including msalruntime.dll, or choose File > Connect with Microsoft Entra > System browser.";
+            if (error is Azure.Identity.AuthenticationFailedException || error is Microsoft.Identity.Client.MsalException)
+            {
+                var mode = method == SignInMethod.WindowsBroker ? "Windows broker" : "System browser";
+                return $"{mode} sign-in failed. Choose a work or school account with access. " +
+                    "Tenant ID is optional. If the namespace is in another directory, enter that directory's tenant ID. " +
+                    "If sign-in is still blocked, ask your administrator to check consent and Conditional Access.";
+            }
+            if (error is DesktopEntraConnection.DiscoveryTimeoutException timeout) return timeout.Message;
+            return null;
         }
 
         private void ShowEntityTree(IEnumerable<string> names)
