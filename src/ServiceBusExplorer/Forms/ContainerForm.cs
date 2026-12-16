@@ -422,7 +422,8 @@ namespace ServiceBusExplorer.Forms
                 {
                     var partitionListenerControl = ThemeManager.ReplaceHostedContent(
                         panelMain,
-                        () => new PartitionListenerControl(WriteToLog, StopLog, StartLog, listenerHelper, consumerGroupDescription, descriptions),
+                        () => new PartitionListenerControl(WriteToLog, StopLog, StartLog, listenerHelper, consumerGroupDescription, descriptions)
+                        { SaveCheckpointsToFile = () => mainForm.SaveCheckpointsToFile },
                         control =>
                         {
                             control.Location = new Point(1, panelMain.HeaderHeight + 1);
@@ -450,7 +451,13 @@ namespace ServiceBusExplorer.Forms
             }
         }
 
-        public ContainerForm(MainForm mainForm, string connectionString, string hubName, string consumerGroup, bool iotHub) : this()
+        public ContainerForm(MainForm mainForm, string connectionString, string hubName, string consumerGroup, bool iotHub)
+            : this(mainForm, connectionString, hubName, consumerGroup, iotHub, null)
+        {
+        }
+
+        internal ContainerForm(MainForm mainForm, string connectionString, string hubName, string consumerGroup,
+            bool iotHub, Azure.Messaging.EventHubs.Consumer.EventHubConsumerClient consumer) : this()
         {
             try
             {
@@ -474,7 +481,8 @@ namespace ServiceBusExplorer.Forms
 
                 var partitionListenerControl = ThemeManager.ReplaceHostedContent(
                     panelMain,
-                    () => new PartitionListenerControl(WriteToLog, StopLog, StartLog, connectionString, hubName, consumerGroup),
+                    () => new PartitionListenerControl(WriteToLog, StopLog, StartLog, connectionString, hubName, consumerGroup, iotHub, consumer)
+                        { SaveCheckpointsToFile = () => mainForm.SaveCheckpointsToFile },
                     control =>
                     {
                         control.Location = new Point(1, panelMain.HeaderHeight + 1);
