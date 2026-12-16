@@ -210,6 +210,8 @@ namespace ServiceBusExplorer.Forms
                 {
                     var reason = RegistrationFailureGuidance(ex, registrationUpdatePending);
                     TextForm.ShowRegistrationDraft(this, registration.RegistrationId, content);
+                    if (closeAfterRegistrationUpdate)
+                        WriteToLog("Close canceled because the registration update was not confirmed.");
                     WriteToLog(reason + " Your draft is open. Reopen the registration and compare your edits before saving.");
                 }
                 return;

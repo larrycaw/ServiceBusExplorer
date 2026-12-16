@@ -306,6 +306,14 @@ public sealed partial class PilotQueueTests
         main.Show();
         var log = Find<ListBox>(main, "lstLog").Items;
         var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        string logAtClose = null;
+        int? ownedFormsAtClose = null;
+        main.FormClosing += (_, args) =>
+        {
+            if (args.Cancel) return;
+            logAtClose = log.Cast<string>().LastOrDefault();
+            ownedFormsAtClose = main.OwnedForms.Length;
+        };
         main.FormClosed += (_, _) => closed.TrySetResult();
         using var operation = new CancellationTokenSource();
         var edit = WithDialog<TextForm>(main, () => main.EditRegistrationAsync(RegistrationClient(http), RegistrationId, operation.Token), dialog =>
@@ -331,11 +339,18 @@ public sealed partial class PilotQueueTests
         {
             await closed.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.False(main.Visible);
+            Assert.Equal("Updated registration " + RegistrationId + ".", logAtClose);
+            Assert.Equal(0, ownedFormsAtClose);
             return;
         }
 
         Assert.True(main.Enabled);
         Assert.False(closed.Task.IsCompleted);
+        const string closeCanceled = "Close canceled because the registration update was not confirmed.";
+        if (hasDraft)
+            Assert.DoesNotContain(closeCanceled, log.Cast<string>());
+        else
+            Assert.Contains(closeCanceled, log.Cast<string>());
         var draft = Assert.IsType<TextForm>(Assert.Single(main.OwnedForms));
         var expected = hasDraft ? OriginalTemplate : EditedTemplate;
         Assert.Equal(expected, draft.Content);
