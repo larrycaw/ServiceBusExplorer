@@ -57,8 +57,13 @@ public sealed partial class PilotQueueTests
             dialog.DialogResult = DialogResult.Cancel;
         });
         Assert.Equal(new[] { "GET", "PUT", "GET" }, transport.Requests);
-        foreach (var value in new[] { RegistrationId, "orders-template", "synthetic-token", "orders" })
-            Assert.Contains(transport.Entry.Descendants(), node => node.Value == value);
+        XNamespace atom = "http://www.w3.org/2005/Atom";
+        var stored = Assert.Single(transport.Entry.Element(atom + "content").Elements());
+        var ns = stored.Name.Namespace;
+        Assert.Equal(RegistrationId, (string)stored.Element(ns + "RegistrationId"));
+        Assert.Equal("orders-template", (string)stored.Element(ns + "TemplateName"));
+        Assert.Equal("synthetic-token", (string)stored.Element(ns + "FcmV1RegistrationId"));
+        Assert.Equal("orders", (string)stored.Element(ns + "Tags"));
     });
 
     [Theory]
