@@ -850,6 +850,22 @@ public sealed class PilotQueueTests
             Assert.True(autoindent.Visible);
             Assert.True(autoindent.Checked);
             Assert.Equal("Autoindent", autoindent.Text);
+            // The hidden inspector must not leave a faux dropdown in the footer.
+            var inspector = Find<ComboBox>(composer, "cboSenderInspector");
+            Assert.False(inspector.Visible);
+            using (var surface = new System.Drawing.Bitmap(composer.ClientSize.Width, composer.ClientSize.Height))
+            using (var graphics = System.Drawing.Graphics.FromImage(surface))
+            using (var paint = new PaintEventArgs(graphics, composer.ClientRectangle))
+            {
+                var formPaint = typeof(Control).GetMethod("OnPaint",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                Assert.NotNull(formPaint);
+                formPaint!.Invoke(composer, new object[] { paint });
+                Assert.Equal(0, surface.GetPixel(inspector.Left + inspector.Width / 2, inspector.Top - 1).A);
+                var bodyType = Find<ComboBox>(composer, "cboBodyType");
+                Assert.Equal(System.Drawing.SystemColors.ActiveBorder.ToArgb(),
+                    surface.GetPixel(bodyType.Left + bodyType.Width / 2, bodyType.Top - 1).ToArgb());
+            }
             AssertDarkCaption();
 
             ThemeManager.SetThemeMode(Enums.ThemeMode.Light);
