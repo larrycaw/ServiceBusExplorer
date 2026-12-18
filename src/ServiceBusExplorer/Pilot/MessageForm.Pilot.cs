@@ -1,9 +1,12 @@
 using System;
 using System.ComponentModel;
+using System.Drawing;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using System.Windows.Forms.VisualStyles;
 using Azure.Messaging.ServiceBus;
 using ServiceBusExplorer.Helpers;
+using ServiceBusExplorer.UIHelpers.Theming;
 using ServiceBusExplorer.Utilities.Helpers;
 
 namespace ServiceBusExplorer.Forms
@@ -60,6 +63,7 @@ namespace ServiceBusExplorer.Forms
             btnSubmit.Enabled = composing;
             chkNewMessageId.Visible = composing;
             chkAutoindent.Enabled = false;
+            chkAutoindent.Paint += PaintDisabledAutoindent;
             if (!composing)
             {
                 legend.Visible = false;
@@ -89,6 +93,28 @@ namespace ServiceBusExplorer.Forms
             };
         }
 
+        private void PaintDisabledAutoindent(object sender, PaintEventArgs e)
+        {
+            if (chkAutoindent.Enabled || !ThemeManager.IsDark) return;
+
+            // WinForms substitutes a shadow of BackColor for disabled checkbox text.
+            // Repaint only the caption, leaving the native check mark and padding intact.
+            var glyph = CheckBoxRenderer.GetGlyphSize(e.Graphics, CheckBoxState.CheckedDisabled).Width;
+            if (!Application.RenderWithVisualStyles) glyph = chkAutoindent.LogicalToDeviceUnits(glyph);
+            var padding = chkAutoindent.Padding;
+            var rtl = chkAutoindent.RightToLeft == RightToLeft.Yes;
+            var caption = new Rectangle(padding.Left + (rtl ? 0 : glyph), padding.Top,
+                chkAutoindent.ClientSize.Width - padding.Horizontal - glyph,
+                chkAutoindent.ClientSize.Height - padding.Vertical);
+            if (caption.Width <= 0 || caption.Height <= 0) return;
+
+            using var background = new SolidBrush(chkAutoindent.BackColor);
+            e.Graphics.FillRectangle(background, caption);
+            var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.PreserveGraphicsClipping;
+            if (rtl) flags |= TextFormatFlags.RightToLeft | TextFormatFlags.Right;
+            TextRenderer.DrawText(e.Graphics, chkAutoindent.Text, chkAutoindent.Font, caption, chkAutoindent.ForeColor, flags);
+        }
+
         private void ConfigureEditorLayout()
         {
             // Dock to the final splitter panels. Anchoring these children records provisional
@@ -110,14 +136,33 @@ namespace ServiceBusExplorer.Forms
             }
 
             grouperMessageCustomProperties.Padding = new Padding(LogicalToDeviceUnits(16), LogicalToDeviceUnits(32),
-                LogicalToDeviceUnits(14), 0);
+                LogicalToDeviceUnits(16), 0);
             propertiesDataGridView.Dock = DockStyle.Fill;
             propertiesDataGridView.BringToFront(); // Reserve the bottom-docked legend before filling the panel.
+            propertiesDataGridView.Resize += (sender, args) => AlignFooterControlsWithPropertiesGrid();
+            AlignFooterControlsWithPropertiesGrid();
 
             chkAutoindent.Anchor = AnchorStyles.Top | AnchorStyles.Left;
             grouperMessageText.Layout += (sender, args) =>
                 chkAutoindent.Left = grouperMessageText.ClientSize.Width - LogicalToDeviceUnits(32) - chkAutoindent.Width;
             grouperMessageText.PerformLayout();
+        }
+
+        private void AlignFooterControlsWithPropertiesGrid()
+        {
+            var gridLeft = propertiesDataGridView.Left;
+            var gridRight = propertiesDataGridView.Right;
+            for (var parent = propertiesDataGridView.Parent; parent != null && parent != this; parent = parent.Parent)
+            {
+                gridLeft += parent.Left;
+                gridRight += parent.Left;
+            }
+
+            var spacing = LogicalToDeviceUnits(12);
+            lblReceiverInspector.Left = gridLeft;
+            cboSenderInspector.Left = lblReceiverInspector.Right + spacing;
+            cboBodyType.Left = gridRight - cboBodyType.Width;
+            lblBody.Left = cboBodyType.Left - spacing - lblBody.Width;
         }
 
         private async void btnSubmit_Click(object sender, EventArgs e) => await SendComposedMessageAsync();

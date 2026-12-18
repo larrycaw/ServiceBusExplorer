@@ -696,16 +696,20 @@ namespace ServiceBusExplorer.Forms
 
         private void MessageForm_Paint(object sender, PaintEventArgs e)
         {
-            e.Graphics.DrawRectangle(new Pen(SystemColors.ActiveBorder, 1),
+            using var border = new Pen(SystemColors.ActiveBorder, 1);
+            e.Graphics.DrawRectangle(border,
                                      cboBodyType.Location.X - 1,
                                      cboBodyType.Location.Y - 1,
                                      cboBodyType.Size.Width + 1,
                                      cboBodyType.Size.Height + 1);
-            e.Graphics.DrawRectangle(new Pen(SystemColors.ActiveBorder, 1),
-                                     cboSenderInspector.Location.X - 1,
-                                     cboSenderInspector.Location.Y - 1,
-                                     cboSenderInspector.Size.Width + 1,
-                                     cboSenderInspector.Size.Height + 1);
+            if (cboSenderInspector.Visible)
+            {
+                e.Graphics.DrawRectangle(border,
+                                         cboSenderInspector.Location.X - 1,
+                                         cboSenderInspector.Location.Y - 1,
+                                         cboSenderInspector.Size.Width + 1,
+                                         cboSenderInspector.Size.Height + 1);
+            }
         }
 
         private void btnSave_Click(object sender, EventArgs e)
