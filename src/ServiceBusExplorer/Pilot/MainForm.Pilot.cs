@@ -89,6 +89,7 @@ namespace ServiceBusExplorer.Forms
             connectUsingEntraToolStripMenuItem.DropDownItems.Add("Windows broker", null, async (_, __) => await ConnectEntraAsync(true));
             AddPilotServiceAction("Inspect Event Hub (SAS)", InspectEventHubAsync);
             AddPilotServiceAction("Read next Event Hub event from checkpoint", ReadCheckpointEventAsync);
+            AddPilotServiceAction("Edit Notification Hub registration template", EditRegistrationAsync);
             savedConnectionsToolStripMenuItem.Visible = false;
             logOutFromEntraToolStripMenuItem.Visible = false;
             manageArmEventHubMenuItem.Visible = false;
@@ -583,6 +584,16 @@ namespace ServiceBusExplorer.Forms
             if (OwnedForms.OfType<MessageForm>().Any(form => form.IsSending))
             {
                 WriteToLog("Wait for the active message send to finish before closing.");
+                return;
+            }
+            if (registrationUpdatePending)
+            {
+                WriteToLog("Wait for the registration update to finish before closing.");
+                return;
+            }
+            if (OwnedForms.OfType<TextForm>().Any(form => form.IsRegistrationDraft))
+            {
+                WriteToLog("A registration draft is open. Copy your edits and close the draft before exiting.");
                 return;
             }
             if (closing) return;

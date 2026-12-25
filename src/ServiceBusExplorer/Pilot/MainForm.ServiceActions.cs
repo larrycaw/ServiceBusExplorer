@@ -1,10 +1,15 @@
 using System;
+using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using System.Xml;
 using ServiceBusExplorer.Helpers;
+using Microsoft.Azure.NotificationHubs;
+using Microsoft.Azure.NotificationHubs.Messaging;
 
 namespace ServiceBusExplorer.Forms
 {
@@ -111,6 +116,121 @@ namespace ServiceBusExplorer.Forms
             }
             catch (CheckpointConfirmationException error) { return error.Message; }
             catch (OperationCanceledException) { return "The checkpoint was not advanced."; }
+        }
+
+        private readonly Func<HttpClient> createRegistrationHttp = () =>
+            new HttpClient(new HttpClientHandler { AllowAutoRedirect = false });
+        private bool registrationUpdatePending;
+
+        internal MainForm(string logMessage, Func<HttpClient> createRegistrationHttp) : this(logMessage)
+        {
+            this.createRegistrationHttp = createRegistrationHttp;
+        }
+
+        private async Task EditRegistrationAsync(CancellationToken token)
+        {
+            using var prompt = ServicePrompt("Open registration", "Notification Hubs connection string", "Hub name", "Registration ID");
+            if (prompt.ShowDialog(this) != DialogResult.OK) return;
+            var values = prompt.ParameterValues;
+            using var http = createRegistrationHttp();
+            var client = RegistrationTemplateEditor.CreateClient(values[0], values[1], http);
+            await EditRegistrationAsync(client, values[2], token);
+        }
+
+        internal async Task EditRegistrationAsync(INotificationHubClient client, string registrationId, CancellationToken token)
+        {
+            var registration = await client.GetRegistrationAsync<RegistrationDescription>(registrationId, token);
+            if (closing || token.IsCancellationRequested) return;
+            var original = ReadRegistrationTemplate(registration, registrationId);
+            if (original == null) return;
+            using var editor = new TextForm($"Edit registration {registrationId}",
+                "JSON body template (unsaved edits are lost on exit)", original, hideOpen: true);
+            editor.ValidateJsonTemplateOnSave();
+            if (editor.ShowDialog(this) != DialogResult.OK || editor.Content == original) return;
+            await SaveRegistrationAsync(client, registration, editor.Content, token);
+        }
+
+        private string ReadRegistrationTemplate(RegistrationDescription registration, string registrationId)
+        {
+            if (!string.Equals(registration.RegistrationId, registrationId, StringComparison.Ordinal))
+            {
+                WriteToLog("The returned registration ID does not match. Reopen with the exact ID, including capitalization.");
+                return null;
+            }
+            if (string.IsNullOrWhiteSpace(registration.ETag) || registration.ETag == "*")
+            {
+                WriteToLog("The registration has no usable version. Reload it before editing.");
+                return null;
+            }
+            var original = RegistrationTemplateEditor.ReadBody(registration);
+            if (!string.IsNullOrWhiteSpace(original) && !IsXmlTemplate(original))
+                return original;
+
+            WriteToLog("This registration has no existing JSON body template to edit.");
+            return null;
+        }
+
+        private static bool IsXmlTemplate(string value)
+        {
+            if (!value.TrimStart().StartsWith("<", StringComparison.Ordinal)) return false;
+            try
+            {
+                using var input = new StringReader(value);
+                using var reader = XmlReader.Create(input, new XmlReaderSettings
+                {
+                    DtdProcessing = DtdProcessing.Prohibit,
+                    XmlResolver = null
+                });
+                while (reader.Read()) { }
+                return true;
+            }
+            catch (XmlException)
+            {
+                // Keep malformed content available for repair; saving still requires valid JSON.
+                return false;
+            }
+        }
+
+        private async Task SaveRegistrationAsync(INotificationHubClient client, RegistrationDescription registration,
+            string content, CancellationToken token)
+        {
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                if (!RegistrationTemplateEditor.UpdateProperty(registration, "BodyTemplate", content))
+                    throw new InvalidOperationException("The registration has no editable template.");
+                registrationUpdatePending = true;
+                await client.UpdateRegistrationAsync(registration, token);
+            }
+            catch (Exception ex)
+            {
+                if (!closing && !IsDisposed)
+                {
+                    var reason = RegistrationFailureGuidance(ex, registrationUpdatePending);
+                    TextForm.ShowRegistrationDraft(this, registration.RegistrationId, content);
+                    WriteToLog(reason + " Your draft is open. Reopen the registration and compare your edits before saving.");
+                }
+                return;
+            }
+            finally { registrationUpdatePending = false; }
+            if (!closing) WriteToLog("Updated registration " + registration.RegistrationId + ".");
+        }
+
+        private static string RegistrationFailureGuidance(Exception error, bool reachedClient)
+        {
+            if (!reachedClient)
+                return error is OperationCanceledException
+                    ? "The update was canceled before sending."
+                    : "The template could not be prepared. No update was sent.";
+
+            // Once the SDK is called, an interruption cannot tell us whether a PUT took effect.
+            return (error as MessagingException)?.Detail?.HttpStatusCode switch
+            {
+                HttpStatusCode.PreconditionFailed => "The registration version changed.",
+                HttpStatusCode.Conflict => "HTTP 409. Registration updates may be rate limited. Wait before reopening.",
+                HttpStatusCode.TooManyRequests => "The service is throttling updates. Wait before reopening.",
+                _ => "The registration update could not be confirmed."
+            };
         }
 
         private async Task InspectEventHubAsync(CancellationToken token)
