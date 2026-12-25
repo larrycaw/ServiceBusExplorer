@@ -53,7 +53,7 @@ namespace ServiceBusExplorer.Forms
         private void SetControlSize(Control control)
         {
             var ok = false;
-            if (panelMain.Controls.Count > 0)
+            if (control != null || panelMain.Controls.Count > 0)
             {
                 try
                 {
