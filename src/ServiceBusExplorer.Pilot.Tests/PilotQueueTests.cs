@@ -830,6 +830,99 @@ public sealed class PilotQueueTests
     });
 
     [Fact]
+    public Task ComposerAutoindentCaptionStaysReadableAcrossThemeChanges() => OnDesktopThread(async () =>
+    {
+        var original = ThemeManager.Mode;
+        var highContrast = ThemeManager.HighContrastProvider;
+        try
+        {
+            ThemeManager.HighContrastProvider = () => false;
+            ThemeManager.SetThemeMode(Enums.ThemeMode.Dark);
+            using var main = new MainForm(null);
+            main.Show();
+            await ConnectAsync(main, new Broker());
+            var tree = Find<TreeView>(main, "serviceBusTreeView");
+            tree.SelectedNode = tree.Nodes[0].Nodes[0].Nodes["primary"];
+            FindActions(main).DropDownItems[0].PerformClick();
+            var composer = Assert.IsType<MessageForm>(Assert.Single(main.OwnedForms));
+            var autoindent = Find<CheckBox>(composer, "chkAutoindent");
+            var generateId = Find<CheckBox>(composer, "chkNewMessageId");
+            Assert.True(autoindent.Visible);
+            Assert.True(autoindent.Checked);
+            Assert.Equal("Autoindent", autoindent.Text);
+            // The hidden inspector must not leave a faux dropdown in the footer.
+            var inspector = Find<ComboBox>(composer, "cboSenderInspector");
+            Assert.False(inspector.Visible);
+            using (var surface = new System.Drawing.Bitmap(composer.ClientSize.Width, composer.ClientSize.Height))
+            using (var graphics = System.Drawing.Graphics.FromImage(surface))
+            using (var paint = new PaintEventArgs(graphics, composer.ClientRectangle))
+            {
+                var formPaint = typeof(Control).GetMethod("OnPaint",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                Assert.NotNull(formPaint);
+                formPaint!.Invoke(composer, new object[] { paint });
+                Assert.Equal(0, surface.GetPixel(inspector.Left + inspector.Width / 2, inspector.Top - 1).A);
+                var bodyType = Find<ComboBox>(composer, "cboBodyType");
+                Assert.Equal(System.Drawing.SystemColors.ActiveBorder.ToArgb(),
+                    surface.GetPixel(bodyType.Left + bodyType.Width / 2, bodyType.Top - 1).ToArgb());
+            }
+            AssertDarkCaption();
+
+            ThemeManager.SetThemeMode(Enums.ThemeMode.Light);
+            AssertNativeRendering();
+            ThemeManager.HighContrastProvider = () => true;
+            ThemeManager.SetThemeMode(Enums.ThemeMode.Dark);
+            Assert.Equal(System.Drawing.SystemColors.GrayText, autoindent.ForeColor);
+            AssertNativeRendering();
+            ThemeManager.HighContrastProvider = () => false;
+            ThemeManager.SetThemeMode(Enums.ThemeMode.Dark);
+            AssertDarkCaption();
+            await CloseAsync(composer);
+            await CloseAsync(main);
+
+            void AssertDarkCaption()
+            {
+                Assert.False(autoindent.Enabled);
+                Assert.True(generateId.Enabled);
+                Assert.Equal(ThemePalette.Dark.Text, generateId.ForeColor);
+                Assert.Equal(ThemePalette.Dark.Background, autoindent.BackColor);
+                var muted = ThemePalette.Dark.MutedText;
+                Assert.Equal(muted, autoindent.ForeColor);
+                // A disabled CheckBox can ignore ForeColor. Sample the text, excluding the glyph.
+                var ink = CaptionPixels(autoindent).Count(pixel =>
+                    Math.Abs(pixel.R - muted.R) <= 32 && Math.Abs(pixel.G - muted.G) <= 32 && Math.Abs(pixel.B - muted.B) <= 32);
+                Assert.True(ink >= 8, $"Expected visible muted caption text, found {ink} matching pixels.");
+            }
+
+            void AssertNativeRendering()
+            {
+                using var native = new CheckBox
+                {
+                    Text = autoindent.Text, Font = autoindent.Font, Padding = autoindent.Padding, Size = autoindent.Size,
+                    BackColor = autoindent.BackColor, ForeColor = autoindent.ForeColor, Checked = true, Enabled = false,
+                    UseVisualStyleBackColor = autoindent.UseVisualStyleBackColor
+                };
+                Assert.False(autoindent.Enabled);
+                Assert.Equal(CaptionPixels(native), CaptionPixels(autoindent));
+            }
+        }
+        finally
+        {
+            ThemeManager.HighContrastProvider = highContrast;
+            ThemeManager.SetThemeMode(original);
+        }
+    });
+
+    private static System.Drawing.Color[] CaptionPixels(CheckBox box)
+    {
+        using var bitmap = new System.Drawing.Bitmap(box.Width, box.Height);
+        box.DrawToBitmap(bitmap, box.ClientRectangle);
+        return (from x in Enumerable.Range(box.Width / 2, box.Width - box.Width / 2 - box.Padding.Right)
+                from y in Enumerable.Range(0, box.Height)
+                select bitmap.GetPixel(x, y)).ToArray();
+    }
+
+    [Fact]
     public Task ComposerRejectsDuplicatePropertyNamesAndCanSendAfterCorrection() => OnDesktopThread(async () =>
     {
         var broker = new Broker();
