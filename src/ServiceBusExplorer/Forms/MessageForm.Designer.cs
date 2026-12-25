@@ -61,7 +61,7 @@ namespace ServiceBusExplorer.Forms
             this.messageListTextPropertiesSplitContainer = new System.Windows.Forms.SplitContainer();
             this.grouperMessageText = new ServiceBusExplorer.Controls.Grouper();
             this.chkAutoindent = new System.Windows.Forms.CheckBox();
-            this.txtMessageText = new FastColoredTextBoxNS.FastColoredTextBox();
+            this.txtMessageText = new ServiceBusExplorer.Controls.MessageBodyEditor();
             this.grouperMessageCustomProperties = new ServiceBusExplorer.Controls.Grouper();
             this.legend = new System.Windows.Forms.Label();
             this.propertiesDataGridView = new System.Windows.Forms.DataGridView();
@@ -235,7 +235,6 @@ namespace ServiceBusExplorer.Forms
             this.txtMessageText.Name = "txtMessageText";
             this.txtMessageText.Paddings = new System.Windows.Forms.Padding(0);
             this.txtMessageText.SelectionColor = System.Drawing.Color.FromArgb(((int)(((byte)(60)))), ((int)(((byte)(0)))), ((int)(((byte)(0)))), ((int)(((byte)(255)))));
-            this.txtMessageText.ServiceColors = ((FastColoredTextBoxNS.ServiceColors)(resources.GetObject("txtMessageText.ServiceColors")));
             this.txtMessageText.Size = new System.Drawing.Size(632, 176);
             this.txtMessageText.TabIndex = 1;
             this.txtMessageText.Zoom = 100;
@@ -431,8 +430,6 @@ namespace ServiceBusExplorer.Forms
             // 
             // MessageForm
             // 
-            this.AutoScaleDimensions = new System.Drawing.SizeF(6F, 13F);
-            this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(215)))), ((int)(((byte)(228)))), ((int)(((byte)(242)))));
             this.ClientSize = new System.Drawing.Size(968, 541);
             this.Controls.Add(this.chkRemove);
@@ -490,7 +487,7 @@ namespace ServiceBusExplorer.Forms
         private System.Windows.Forms.Button btnSubmit;
         private System.Windows.Forms.CheckBox chkNewMessageId;
         private System.Windows.Forms.CheckBox chkRemove;
-        private FastColoredTextBoxNS.FastColoredTextBox txtMessageText;
+        private ServiceBusExplorer.Controls.MessageBodyEditor txtMessageText;
         private System.Windows.Forms.CheckBox chkAutoindent;
         private System.Windows.Forms.Label legend;
     }

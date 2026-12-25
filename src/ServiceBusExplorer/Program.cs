@@ -50,14 +50,23 @@ namespace ServiceBusExplorer
         [STAThread]
         static void Main(string[] args)
         {
+#if NET
+            // The app uses the updated anchor behavior. The designer runs its own entry point.
+            AppContext.SetSwitch("System.Windows.Forms.AnchorLayoutV2", true);
+            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+            Application.SetDefaultFont(new System.Drawing.Font("Microsoft Sans Serif", 8.25F));
+#endif
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             ThemeManager.Initialize();
             Application.ThreadException += Application_ThreadException;
             AppDomain.CurrentDomain.UnhandledException += CurrentDomain_UnhandledException;
+#if NETFRAMEWORK
             ServicePointManager.DefaultConnectionLimit = 200;
+#endif
             try
             {
+#if NETFRAMEWORK
                 CommandLineOptions.ProcessCommandLineArguments(args, out var argument, out var value, out var helpText);
                 
                 if (!string.IsNullOrWhiteSpace(argument) &&
@@ -69,6 +78,9 @@ namespace ServiceBusExplorer
                 {
                     Application.Run(new MainForm(helpText));
                 }
+#else
+                Application.Run(new MainForm(args.Length == 0 ? null : "Use File > Connect to enter credentials for this pilot."));
+#endif
             }
             catch (Exception e)
             {

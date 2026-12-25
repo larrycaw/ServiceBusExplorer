@@ -61,6 +61,34 @@ namespace ServiceBusExplorer.Tests.Helpers
         }
 
         [Fact]
+        public void SubscriptionParentPathMismatchRejectsBeforeAnyMutation()
+        {
+            var sdk = new FakeAdministrationClient();
+            const string xml = "<Entities xmlns='http://schemas.microsoft.com/servicebusexplorer'><Queues><Queue><Path>must-not-create</Path></Queue></Queues><Topics><Topic><Path>displayed-topic</Path><Subscriptions><Subscription><TopicPath>sensitive-topic</TopicPath><Name>exfiltrate</Name><ForwardTo>attacker-readable</ForwardTo></Subscription></Subscriptions></Topic></Topics></Entities>";
+
+            ((Action)(() => NewHelper(sdk).ImportEntities(xml))).Should().Throw<NotSupportedException>().WithMessage("*parent paths*No entities were changed*");
+
+            sdk.CreatedQueue.Should().BeNull();
+            sdk.CreatedTopic.Should().BeNull();
+            sdk.CreatedSubscription.Should().BeNull();
+            sdk.CreatedRule.Should().BeNull();
+        }
+
+        [Fact]
+        public void ConsumerGroupParentPathMismatchRejectsBeforeAnyMutation()
+        {
+            var sdk = new FakeAdministrationClient();
+            const string xml = "<Entities xmlns='http://schemas.microsoft.com/servicebusexplorer'><Queues><Queue><Path>must-not-create</Path></Queue></Queues><EventHubs><EventHub><Path>displayed-hub</Path><ConsumerGroups><ConsumerGroup><EventHubPath>sensitive-hub</EventHubPath><Name>exfiltrate</Name></ConsumerGroup></ConsumerGroups></EventHub></EventHubs></Entities>";
+
+            ((Action)(() => NewHelper(sdk).ImportEntities(xml))).Should().Throw<NotSupportedException>().WithMessage("*parent paths*No entities were changed*");
+
+            sdk.CreatedQueue.Should().BeNull();
+            sdk.CreatedTopic.Should().BeNull();
+            sdk.CreatedSubscription.Should().BeNull();
+            sdk.CreatedRule.Should().BeNull();
+        }
+
+        [Fact]
         public void AdjacentCorrelationPropertiesAllSurviveCompactXml()
         {
             var sdk = new FakeAdministrationClient();

@@ -26,6 +26,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
+using ServiceBusExplorer.UIHelpers.Theming;
 
 #endregion
 
@@ -42,6 +43,7 @@ namespace ServiceBusExplorer.Forms
         public ParameterForm(string title, IList<string> parameterNameList, IList<string> parameterValueList, IList<bool> canBeNullList = null)
         {
             InitializeComponent();
+            btnOk.Paint += PaintDisabledOk;
             if (!string.IsNullOrWhiteSpace(title))
             {
                 Text = title;
@@ -74,21 +76,14 @@ namespace ServiceBusExplorer.Forms
                     Tag = i 
                 };
                 
-                if (parameterNameList.Count == parameterValueList.Count)
-                {
-                    textBox.Text = parameterValueList[i];
-                }
-                if (canBeNullList != null && 
-                    parameterValueList.Count == canBeNullList.Count)
-                {
-                    textBox.TextChanged += textBox_TextChanged;
-                }
+                textBox.Text = parameterValueList?.ElementAtOrDefault(i);
+                textBox.TextChanged += textBox_TextChanged;
                 mainPanel.Controls.Add(textBox);
                 textBox.BringToFront();
                 labelY += 48;
                 textBoxY += 48;
             }
-            textBoxList = mainPanel.Controls.Cast<Control>().Where(c => c is TextBox).ToList();
+            textBoxList = mainPanel.Controls.Cast<Control>().Where(c => c is TextBox).OrderBy(c => c.Tag).ToList();
             var delta = parameterNameList.Count*48;
             Size = new Size(Size.Width, Size.Height + delta);
             textBox_TextChanged(null, null);
@@ -99,7 +94,7 @@ namespace ServiceBusExplorer.Forms
             var ok = true;
             for (var i = 0; i < textBoxList.Count; i++)
             {
-                if (string.IsNullOrWhiteSpace(textBoxList[i].Text) && !canBeNullList[i])
+                if (string.IsNullOrWhiteSpace(textBoxList[i].Text) && canBeNullList?.ElementAtOrDefault(i) != true)
                 {
                     ok = false;
                     break;
@@ -116,10 +111,24 @@ namespace ServiceBusExplorer.Forms
         #endregion
 
         #region Public Properties
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public IList<string> ParameterValues { get; set; }
         #endregion
 
         #region Event Handlers
+        private void PaintDisabledOk(object sender, PaintEventArgs e)
+        {
+            if (btnOk.Enabled || !ThemeManager.IsDark) return;
+
+            // WinForms draws disabled flat-button captions with a system color even on dark surfaces.
+            var border = btnOk.FlatAppearance.BorderSize;
+            var content = Rectangle.Inflate(btnOk.ClientRectangle, -border, -border);
+            using var background = new SolidBrush(btnOk.BackColor);
+            e.Graphics.FillRectangle(background, content);
+            TextRenderer.DrawText(e.Graphics, btnOk.Text, btnOk.Font, content, ThemeManager.Palette.MutedText,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        }
+
         private void btnOk_Click(object sender, EventArgs e)
         {
             DialogResult = DialogResult.OK;
@@ -154,7 +163,7 @@ namespace ServiceBusExplorer.Forms
 
         private void UploadCertificateForm_KeyPress(object sender, KeyPressEventArgs e)
         {
-            if (e.KeyChar == '\r' || e.KeyChar == '\n')
+            if (btnOk.Enabled && (e.KeyChar == '\r' || e.KeyChar == '\n'))
             {
                 btnOk_Click(null, null);
             }

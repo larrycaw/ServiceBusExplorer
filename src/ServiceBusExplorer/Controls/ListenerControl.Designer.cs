@@ -70,7 +70,7 @@
             this.pictFindMessages = new System.Windows.Forms.PictureBox();
             this.messagesDataGridView = new System.Windows.Forms.DataGridView();
             this.grouperMessageText = new ServiceBusExplorer.Controls.Grouper();
-            this.txtMessageText = new FastColoredTextBoxNS.FastColoredTextBox();
+            this.txtMessageText = new ServiceBusExplorer.Controls.MessageBodyEditor();
             this.messagePropertiesSplitContainer = new System.Windows.Forms.SplitContainer();
             this.grouperMessageSystemProperties = new ServiceBusExplorer.Controls.Grouper();
             this.messagePropertyGrid = new System.Windows.Forms.PropertyGrid();
@@ -911,7 +911,6 @@
             this.txtMessageText.Name = "txtMessageText";
             this.txtMessageText.Paddings = new System.Windows.Forms.Padding(0);
             this.txtMessageText.SelectionColor = System.Drawing.Color.FromArgb(((int)(((byte)(60)))), ((int)(((byte)(0)))), ((int)(((byte)(0)))), ((int)(((byte)(255)))));
-            this.txtMessageText.ServiceColors = ((FastColoredTextBoxNS.ServiceColors)(resources.GetObject("txtMessageText.ServiceColors")));
             this.txtMessageText.Size = new System.Drawing.Size(576, 164);
             this.txtMessageText.TabIndex = 0;
             this.txtMessageText.Zoom = 100;
@@ -1241,7 +1240,7 @@
         private Grouper grouperMessageSystemProperties;
         private System.Windows.Forms.PropertyGrid messagePropertyGrid;
         private Grouper grouperMessageText;
-        private FastColoredTextBoxNS.FastColoredTextBox txtMessageText;
+        private ServiceBusExplorer.Controls.MessageBodyEditor txtMessageText;
         private Grouper grouperMessageCustomProperties;
         private System.Windows.Forms.PropertyGrid messageCustomPropertyGrid;
         private System.Windows.Forms.ToolStripMenuItem resubmitMessageToolStripMenuItem;

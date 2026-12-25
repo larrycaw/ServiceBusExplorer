@@ -58,6 +58,7 @@ namespace ServiceBusExplorer.Helpers
         }
         #endregion
 
+#if NETFRAMEWORK
         #region Static Constructor
         static MessagePropertyInfo()
         {
@@ -68,6 +69,8 @@ namespace ServiceBusExplorer.Helpers
                 };
         }
         #endregion
+
+#endif
 
         #region Public Instance Properties
         [XmlElement(ElementName = "key", Namespace = "http://schemas.microsoft.com/servicebusexplorer")]
@@ -107,8 +110,10 @@ namespace ServiceBusExplorer.Helpers
         }
         #endregion
 
+#if NETFRAMEWORK
         #region Public Static Properties
         public static List<MessagePropertyInfo> Properties { get; private set; }
         #endregion
+#endif
     }
 }

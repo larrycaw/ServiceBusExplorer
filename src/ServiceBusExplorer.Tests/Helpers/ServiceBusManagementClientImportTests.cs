@@ -159,8 +159,8 @@ namespace ServiceBusExplorer.Tests.Helpers
 
             public string Scheme { get; set; }
             public WriteToLogDelegate WriteToLog { get; set; }
-            public event IServiceBusEntity.EventHandler OnCreate { add { } remove { } }
-            public event IServiceBusEntity.EventHandler OnDelete { add { } remove { } }
+            public event IServiceBusEntity.EventHandler OnCreate { add => _ = value; remove => _ = value; }
+            public event IServiceBusEntity.EventHandler OnDelete { add => _ = value; remove => _ = value; }
             public Task<IEnumerable<Legacy.EventHubDescription>> GetEventHubsAsync() => throw new NotSupportedException();
             public Task<Legacy.EventHubDescription> GetEventHubAsync(string path) => throw new NotSupportedException();
             public Task<Legacy.EventHubDescription> UpdateEventHubAsync(Legacy.EventHubDescription description) => throw new NotSupportedException();

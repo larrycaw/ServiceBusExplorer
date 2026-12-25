@@ -1,0 +1,13 @@
+name: .NET 10 Windows pilot (MTP propagation)
+
+on:
+  push:
+    branches: [ci/net10-pilot-mtp]
+
+permissions:
+  contents: read
+
+jobs:
+  pilot-mtp:
+    if: github.repository == 'larrycaw/ServiceBusExplorer'
+    uses: ./.github/workflows/net10-pilot-windows.yml

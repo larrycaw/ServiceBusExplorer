@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "stateBackend": "local",
+  "clients": [
+    "copilot",
+    "codex"
+  ],
+  "modelProfile": "balanced",
+  "agentReasoningEffortOverrides": {
+    "scribe": "low",
+    "ralph": "low"
+  }
+}
