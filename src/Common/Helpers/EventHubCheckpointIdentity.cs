@@ -1,6 +1,10 @@
 using System;
 using EventPosition = Azure.Messaging.EventHubs.Consumer.EventPosition;
+#if NETFRAMEWORK
 using Microsoft.ServiceBus.Messaging;
+#else
+using Lease = ServiceBusExplorer.Helpers.PartitionCheckpoint;
+#endif
 
 namespace ServiceBusExplorer.Helpers
 {
@@ -9,6 +13,17 @@ namespace ServiceBusExplorer.Helpers
         public static EventPosition ResumeAfter(Lease lease) =>
             string.IsNullOrWhiteSpace(lease?.Offset) || lease.Offset == "-1"
                 ? EventPosition.Earliest : EventPosition.FromOffset(lease.Offset, false);
+
+        // New checkpoints use the exact host. Only consider a legacy key that the caller
+        // used for this connection. In particular, IoT never falls back to a DNS label.
+        internal static string SelectNamespace(string host, string legacyName, Func<string, bool> hasPartition)
+        {
+            if (host == null) throw new ArgumentNullException(nameof(host));
+            if (string.IsNullOrWhiteSpace(host)) throw new ArgumentException("A checkpoint host is required.", nameof(host));
+            if (hasPartition(host) || string.IsNullOrEmpty(legacyName) ||
+                !host.StartsWith(legacyName + ".", StringComparison.OrdinalIgnoreCase)) return host;
+            return hasPartition(legacyName) ? legacyName : host;
+        }
 
         // Only extract public identity fields. Never retain/log credentials from old namespace keys.
         public static string NormalizeStoredNamespace(string value)

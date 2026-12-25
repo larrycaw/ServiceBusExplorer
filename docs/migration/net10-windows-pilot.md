@@ -71,6 +71,15 @@ For the positive check, use a dedicated test namespace policy with **Manage**. T
 - [ ] Inspect a known nonproduction hub and compare its name, partition count and status with Azure.
 - [ ] Repeat with a validly formatted namespace key that lacks access. Confirm HTTP 401 or 403 with safe guidance and no credential or response details.
 
+## Event Hub checkpoint compatibility
+
+**File → Read next Event Hub event from checkpoint** opens a preview. **Keep checkpoint** is the default. Only choose **Advance checkpoint** to save a new restart position. If a legacy short name is offered, confirm it only when you know it belongs to the displayed namespace, hub, consumer group and partition. A short name cannot identify the cloud.
+
+**Rollback limitation.** New entries use the full namespace host. The Framework listener built from this branch understands these entries. A previously released Framework binary that looks up only the short name can miss them and replay events. Before switching binaries, stop both readers, back up the checkpoint file and record the last processed position for each partition. Do not create short-name aliases across clouds. Resume only after verifying that the destination build reads the intended position.
+
+- [ ] On Windows with a disposable hub, verify Keep, Advance, restart and an independent conflicting edit. Check the Framework listener with file persistence enabled and disabled.
+- [ ] Verify a migration path to the released Framework binary before relying on checkpoint continuity across rollback.
+
 ## Verify against Framework
 
 From the repository root, build and run the release-default solution with matching version values.
