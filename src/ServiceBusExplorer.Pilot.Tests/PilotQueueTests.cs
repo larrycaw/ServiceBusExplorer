@@ -103,6 +103,81 @@ public sealed class PilotQueueTests
     });
 
     [Theory]
+    [InlineData("sample-ns", true)]
+    [InlineData("private-ns.servicebus.windows.net", false)]
+    public Task EntraMenuEnterRequiresANamespaceAndValidatesItBeforeTheFactory(string name, bool valid) => OnDesktopThread(async () =>
+    {
+        var hosts = new List<string>();
+        using var main = new MainForm(null, (host, _) =>
+        {
+            hosts.Add(host);
+            return new DesktopServiceBusConnection(new Broker(host), new QueueCatalog());
+        }, TimeSpan.FromMinutes(3));
+        main.Show();
+
+        DriveEntraDialog(main, "System browser", dialog =>
+        {
+            // Target the actual textbox so Enter has to reach the form through KeyPreview.
+            const int wmChar = 0x0102;
+            var box = Find<TextBox>(dialog, "txtPublic Azure namespace name");
+            UIHelpers.NativeMethods.SendMessage(box.Handle, wmChar, '\r', 1);
+            Assert.Equal(DialogResult.None, dialog.DialogResult);
+            Assert.Null(dialog.ParameterValues);
+            Assert.True(dialog.Visible);
+
+            box.Text = name;
+            UIHelpers.NativeMethods.SendMessage(box.Handle, wmChar, '\r', 1);
+            Assert.Equal(DialogResult.OK, dialog.DialogResult);
+        });
+
+        if (valid)
+        {
+            Assert.Equal("sample-ns.servicebus.windows.net", Assert.Single(hosts));
+        }
+        else
+        {
+            Assert.Empty(hosts);
+            var log = Find<ListBox>(main, "lstLog").Items.Cast<string>();
+            Assert.Equal("Enter the public Azure namespace name without a domain or path.", log.Last());
+            Assert.DoesNotContain(log, message => message.Contains("private-ns"));
+        }
+        await CloseAsync(main);
+    });
+
+    [Fact]
+    public async Task EntraQueueDiscoveryDeadlineReportsDedicatedTimeout()
+    {
+        using var caller = new CancellationTokenSource();
+        var catalog = new EntraCatalog(abandon: true);
+        await using var connection = new DesktopServiceBusConnection(new Broker(), catalog);
+        var discovery = DesktopEntraConnection.DiscoverQueuesAsync(connection, TimeSpan.FromMilliseconds(250), caller.Token);
+
+        var error = await Assert.ThrowsAsync<DesktopEntraConnection.DiscoveryTimeoutException>(
+            () => discovery.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.Equal("Microsoft Entra sign-in or queue discovery timed out. Connect again to retry.", error.Message);
+        Assert.True(catalog.RequestToken.IsCancellationRequested);
+        Assert.False(caller.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task EntraQueueDiscoveryPropagatesCallerCancellationInsteadOfReportingATimeout()
+    {
+        using var caller = new CancellationTokenSource();
+        var catalog = new EntraCatalog(abandon: true);
+        await using var connection = new DesktopServiceBusConnection(new Broker(), catalog);
+        var discovery = DesktopEntraConnection.DiscoverQueuesAsync(connection, TimeSpan.FromMinutes(3), caller.Token);
+        Assert.True(catalog.RequestToken.CanBeCanceled);
+        Assert.False(catalog.RequestToken.IsCancellationRequested);
+        Assert.False(discovery.IsCompleted);
+
+        caller.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => discovery.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(catalog.RequestToken.IsCancellationRequested);
+    }
+
+    [Theory]
     [InlineData("System browser", false)]
     [InlineData("Windows broker", false)]
     [InlineData("System browser", true)]
@@ -254,20 +329,47 @@ public sealed class PilotQueueTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public Task DiscoveryFailureGivesModeSpecificGuidanceWithoutPrivateDetails(bool sas) => OnDesktopThread(async () =>
+    [InlineData(Microsoft.Identity.Client.MsalError.CannotInvokeBroker)]
+    [InlineData(Microsoft.Identity.Client.MsalError.PlatformNotSupported)]
+    public Task UnavailableBrokerOffersBrowserWithoutSwitchingModes(string code) => OnDesktopThread(async () =>
+    {
+        var attempts = 0;
+        using var main = new MainForm(null, (_, options) =>
+        {
+            attempts++;
+            Assert.IsType<Azure.Identity.Broker.InteractiveBrowserCredentialBrokerOptions>(options);
+            throw new Azure.Identity.AuthenticationFailedException("private account",
+                new Microsoft.Identity.Client.MsalClientException(code, "private error"));
+        }, TimeSpan.FromMinutes(3));
+        main.Show();
+        SubmitEntraDialog(main, "Windows broker", "");
+        Assert.Equal(1, attempts);
+        Assert.Equal("Windows broker is unavailable. Choose File > Connect with Microsoft Entra > System browser to try browser sign-in.",
+            Find<ListBox>(main, "lstLog").Items.Cast<string>().Last());
+        await CloseAsync(main);
+    });
+
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(false, 0)]
+    [InlineData(true, 403)]
+    [InlineData(false, 401)]
+    public Task DiscoveryDenialGivesOnlyModeSpecificGuidance(bool sas, int status) => OnDesktopThread(async () =>
     {
         using var main = new MainForm(null);
         main.Show();
         var broker = new Broker();
+        Exception error = status == 0 ? new UnauthorizedAccessException("private account")
+            : new RequestFailedException(status, "private response");
         await main.ConnectAsync(() => new DesktopServiceBusConnection(broker, new QueueCatalog()),
-            (_, _) => throw new RequestFailedException(403, "private response"),
-            sas ? MainForm.SignInMethod.NamespaceSas : MainForm.SignInMethod.SystemBrowser);
-        var log = Find<ListBox>(main, "lstLog").Items.Cast<string>().ToArray();
-        var hint = sas ? "SAS policy" : "discovery";
-        Assert.Equal($"Queue discovery failed (HTTP 403). Check the namespace and {hint} permissions.", log.Last());
-        Assert.DoesNotContain(log, line => line.Contains("private"));
+            (_, _) => throw error, sas ? MainForm.SignInMethod.NamespaceSas : MainForm.SignInMethod.SystemBrowser);
+        var prefix = status == 0 ? "Queue discovery access denied. " : $"Queue discovery failed (HTTP {status}). ";
+        var expected = sas ? "Check that the namespace SAS policy grants Manage."
+            : "Check the namespace tenant and your account's permission to list queues at namespace scope. " +
+              "Azure Service Bus Data Owner or equivalent queue management permissions allow discovery.";
+        var messages = Find<ListBox>(main, "lstLog").Items.Cast<string>().ToArray();
+        Assert.Equal(prefix + expected, messages.Last());
+        Assert.DoesNotContain(messages, message => message.Contains("private"));
         Assert.True(broker.Disposed);
         await CloseAsync(main);
     });
@@ -371,6 +473,17 @@ public sealed class PilotQueueTests
     });
 
     private static void SubmitEntraDialog(MainForm main, string choice, string tenant, Action beforeInspect = null)
+        => DriveEntraDialog(main, choice, dialog =>
+        {
+            var ok = Find<Button>(dialog, "btnOk");
+            Find<TextBox>(dialog, "txtTenant ID (optional)").Text = tenant;
+            Assert.False(ok.Enabled);
+            Find<TextBox>(dialog, "txtPublic Azure namespace name").Text = "sample-ns";
+            Assert.True(ok.Enabled);
+            ok.PerformClick();
+        }, beforeInspect);
+
+    private static void DriveEntraDialog(MainForm main, string choice, Action<ParameterForm> submit, Action beforeInspect = null)
     {
         System.Runtime.ExceptionServices.ExceptionDispatchInfo dialogError = null;
         using var driver = new System.Windows.Forms.Timer { Interval = 10 };
@@ -380,13 +493,7 @@ public sealed class PilotQueueTests
             try
             {
                 beforeInspect?.Invoke();
-                var dialog = Assert.IsType<ParameterForm>(Assert.Single(main.OwnedForms));
-                var ok = Find<Button>(dialog, "btnOk");
-                Find<TextBox>(dialog, "txtTenant ID (optional)").Text = tenant;
-                Assert.False(ok.Enabled);
-                Find<TextBox>(dialog, "txtPublic Azure namespace name").Text = "sample-ns";
-                Assert.True(ok.Enabled);
-                ok.PerformClick();
+                submit(Assert.IsType<ParameterForm>(Assert.Single(main.OwnedForms)));
             }
             catch (Exception ex)
             {
