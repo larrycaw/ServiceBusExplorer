@@ -82,8 +82,10 @@ namespace ServiceBusExplorer.Helpers
                 // SDK getters create missing AMQP sections. Leave those sections absent.
                 var raw = message.ToServiceBusMessage().GetRawAmqpMessage();
                 var fields = raw.HasSection(AmqpMessageSection.Properties) ? message : null;
-                var sequence = message.SequenceNumber;
-                var enqueued = message.EnqueuedTimeUtc;
+                var delivery = message.GetReceivedAmqpMessage();
+                var propertySource = delivery ?? raw;
+                var annotations = delivery?.HasSection(AmqpMessageSection.MessageAnnotations) == true
+                    ? delivery.MessageAnnotations : null;
                 // Framework's JSON Template reader expects a string body, even for JSON payloads.
                 serializer.Serialize(writer, new
                 {
@@ -98,10 +100,10 @@ namespace ServiceBusExplorer.Helpers
                     to = fields?.To,
                     partitionKey = raw.HasSection(AmqpMessageSection.MessageAnnotations) ? message.PartitionKey : null,
                     timeToLive = raw.HasSection(AmqpMessageSection.Header) ? FormatTimeToLive(message.TimeToLive) : null,
-                    sequenceNumber = sequence == -1 || (sequence == 0 && enqueued == DateTime.MinValue) ? null : sequence,
-                    enqueuedTimeUtc = enqueued == DateTime.MinValue ? null : enqueued,
-                    properties = raw.HasSection(AmqpMessageSection.ApplicationProperties)
-                        ? message.Properties.Select(TemplateProperty).ToArray() : Array.Empty<MessagePropertyInfo>()
+                    sequenceNumber = annotations?.ContainsKey("x-opt-sequence-number") == true ? message.SequenceNumber : null,
+                    enqueuedTimeUtc = annotations?.ContainsKey("x-opt-enqueued-time") == true ? message.EnqueuedTimeUtc : null,
+                    properties = propertySource.HasSection(AmqpMessageSection.ApplicationProperties)
+                        ? propertySource.ApplicationProperties.Select(TemplateProperty).ToArray() : Array.Empty<MessagePropertyInfo>()
                 });
             }
             if (messages.Count > 1) writer.WriteEndArray();

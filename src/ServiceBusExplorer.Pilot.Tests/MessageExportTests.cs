@@ -58,6 +58,45 @@ public sealed class MessageExportTests : IDisposable
     }
 
     [Fact]
+    public void FrameworkTemplatePreservesReceivedPropertiesStrippedFromTheSendCopy()
+    {
+        var properties = new Dictionary<string, object>
+        {
+            ["Diagnostic-Id"] = "trace-id", ["DeadLetterReason"] = "reason",
+            ["DeadLetterErrorDescription"] = "description", ["count"] = 42
+        };
+        var received = ServiceBusModelFactory.ServiceBusReceivedMessage(body: BinaryData.FromString("text"), properties: properties);
+        var message = new DesktopMessage(received);
+
+        PilotMessageExport.Write(JsonFile, [message], overwrite: false);
+
+        var template = JsonSerializerHelper.Deserialize<BrokeredMessageTemplate>(File.ReadAllText(JsonFile));
+        var restored = template.Properties.ToDictionary(p => p.Key, p => ConversionHelper.MapStringTypeToCLRType(p.Type, p.Value));
+        Assert.Equal(properties, restored);
+        Assert.Equal(properties, received.ApplicationProperties.ToDictionary());
+        Assert.Equal(new KeyValuePair<string, object>("count", 42), Assert.Single(message.Properties));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ExportsOnlyTheDeliveryAnnotationPresentOnTheReceivedMessage(bool sequenceOnly)
+    {
+        var raw = new AmqpAnnotatedMessage(AmqpMessageBody.FromData([new byte[] { 65 }]));
+        if (sequenceOnly) raw.MessageAnnotations["x-opt-sequence-number"] = 0L;
+        else raw.MessageAnnotations["x-opt-enqueued-time"] = DateTime.UnixEpoch;
+        var received = ServiceBusReceivedMessage.FromAmqpMessage(raw, new BinaryData(Guid.Empty.ToByteArray()));
+
+        PilotMessageExport.Write(JsonFile, [new DesktopMessage(received)], overwrite: false);
+
+        using var json = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(JsonFile));
+        Assert.Equal(sequenceOnly, json.RootElement.TryGetProperty("sequenceNumber", out var sequence));
+        Assert.Equal(!sequenceOnly, json.RootElement.TryGetProperty("enqueuedTimeUtc", out var time));
+        if (sequenceOnly) Assert.Equal(0L, sequence.GetInt64());
+        else Assert.Equal(DateTime.UnixEpoch, time.GetDateTime());
+    }
+
+    [Fact]
     public void BatchPreservesEmptyWhitespaceAndAMultibyteCharacterSplitAcrossDataSections()
     {
         var bytes = Encoding.UTF8.GetBytes("é");

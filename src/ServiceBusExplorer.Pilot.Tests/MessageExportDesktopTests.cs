@@ -143,7 +143,8 @@ public sealed partial class PilotQueueTests
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var menu = (ContextMenuStrip)typeof(ListenerControl).GetField("messagesContextMenuStrip", flags).GetValue(listener);
         var mouse = new MouseEventArgs(MouseButtons.Right, 1, 1, 1, 0);
-        typeof(DataGridView).GetMethod("OnCellMouseDown", flags).Invoke(grid, [new DataGridViewCellMouseEventArgs(0, row, 1, 1, mouse)]);
+        typeof(DataGridView).GetMethod("OnCellMouseDown", flags, [typeof(DataGridViewCellMouseEventArgs)])
+            .Invoke(grid, [new DataGridViewCellMouseEventArgs(0, row, 1, 1, mouse)]);
         try
         {
             var single = menu.Items["saveSelectedMessageToolStripMenuItem"];
