@@ -72,7 +72,8 @@ namespace ServiceBusExplorer.Helpers
         private static HashSet<string> lastReadGroups;
         // Framework can stage batches now and save them only on application close.
         // A changed alias must not escape the reader's comparison at that later write.
-        private static Dictionary<(string Group, string Partition), ReaderCheckpoint> pendingReaderChecks;
+        private static Dictionary<(string Group, string Partition), ReaderCheckpoint> pendingReaderChecks =
+            new Dictionary<(string Group, string Partition), ReaderCheckpoint>();
         #endregion
 
         #region Public Static Methods
