@@ -153,7 +153,7 @@ public sealed class PilotQueueTests
         var discovery = DesktopEntraConnection.DiscoverQueuesAsync(connection, TimeSpan.FromMilliseconds(250), caller.Token);
 
         var error = await Assert.ThrowsAsync<DesktopEntraConnection.DiscoveryTimeoutException>(
-            () => discovery.WaitAsync(TimeSpan.FromSeconds(10)));
+            () => discovery.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
 
         Assert.Equal("Microsoft Entra sign-in or queue discovery timed out. Connect again to retry.", error.Message);
         Assert.True(catalog.RequestToken.IsCancellationRequested);
@@ -173,7 +173,7 @@ public sealed class PilotQueueTests
 
         caller.Cancel();
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => discovery.WaitAsync(TimeSpan.FromSeconds(5)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => discovery.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
         Assert.True(catalog.RequestToken.IsCancellationRequested);
     }
 
