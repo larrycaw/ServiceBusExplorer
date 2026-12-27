@@ -17,12 +17,19 @@ namespace ServiceBusExplorer.Helpers
                 RetryOptions = new NotificationHubRetryOptions { MaxRetries = 0 }
             });
 
-        internal static string JsonError(string content)
+        internal static bool RequiresJsonObject(RegistrationDescription registration) =>
+            registration is FcmV1TemplateRegistrationDescription or AppleTemplateRegistrationDescription
+                or AdmTemplateRegistrationDescription or WindowsTemplateRegistrationDescription
+                or MpnsTemplateRegistrationDescription;
+
+        internal static string JsonError(string content, bool requireObject = false)
         {
             if (string.IsNullOrWhiteSpace(content)) return "Enter a JSON body template before saving.";
             try
             {
                 using var document = JsonDocument.Parse(content);
+                if (requireObject && document.RootElement.ValueKind != JsonValueKind.Object)
+                    return "Enter a JSON object for this registration template.";
                 return null;
             }
             catch (JsonException error)
