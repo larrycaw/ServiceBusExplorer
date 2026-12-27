@@ -515,6 +515,66 @@ public sealed class PilotQueueTests
         entra.DropDownItems.Cast<ToolStripItem>().Single(item => item.Text == choice).PerformClick();
     }
 
+    [Theory]
+    [InlineData(":5671", 1, false, "sample-ns.servicebus.windows.net/orders: 2 partitions; status Active.")]
+    [InlineData(":15671", 0, false, "Invalid Event Hub input. Enter a public namespace SAS key connection string and a single Event Hub name.")]
+    [InlineData("", 1, true, "Event Hub inspection timed out. Check your connection and try again.")]
+    public Task InspectEventHubMenuUsesOnlyTheHttpsManagementTarget(string port, int expectedRequests, bool timeoutRequest,
+        string expected) => OnDesktopThread(async () =>
+    {
+        var fixture = new EventHubAdminTests.Fixture(failure: timeoutRequest
+            ? new TaskCanceledException("private timeout", new TimeoutException("private details")) : null);
+        using var main = new MainForm(null, () => fixture);
+        main.Show();
+        var command = FileMenu(main).DropDownItems.Cast<ToolStripItem>().Single(item => item.Text == "Inspect Event Hub (SAS)");
+        ParameterForm submitted = null;
+        SubmitParameters(main, command, dialog =>
+        {
+            submitted = dialog;
+            var input = Find<TextBox>(dialog, "txtNamespace SAS key connection string");
+            Assert.True(input.UseSystemPasswordChar);
+            input.Text = $"Endpoint=sb://sample-ns.servicebus.windows.net{port}/;SharedAccessKeyName=owner;SharedAccessKey={EventHubAdminTests.TestKey}";
+            Find<TextBox>(dialog, "txtEvent Hub name").Text = "orders";
+        });
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!command.Enabled) await Task.Delay(10, timeout.Token);
+        Assert.True(submitted.IsDisposed);
+        Assert.Equal(expectedRequests, fixture.RequestCount);
+        Assert.Equal(expected, Find<ListBox>(main, "lstLog").Items.Cast<string>().Last());
+        await CloseAsync(main);
+    });
+
+    private static ToolStripMenuItem FileMenu(MainForm main) =>
+        (ToolStripMenuItem)Assert.Single(main.Controls.OfType<MenuStrip>()).Items["fileToolStripMenuItem"];
+
+    private static void SubmitParameters(MainForm main, ToolStripItem command, Action<ParameterForm> fill)
+    {
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo dialogError = null;
+        using var driver = new System.Windows.Forms.Timer { Interval = 10 };
+        driver.Tick += (_, _) =>
+        {
+            driver.Stop();
+            try
+            {
+                var dialog = Assert.IsType<ParameterForm>(Assert.Single(main.OwnedForms));
+                fill(dialog);
+                var ok = Find<Button>(dialog, "btnOk");
+                Assert.True(ok.Enabled);
+                ok.PerformClick();
+            }
+            catch (Exception ex)
+            {
+                dialogError = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+                foreach (var modal in main.OwnedForms.Append(Form.ActiveForm).Distinct().Where(form => form?.Modal == true))
+                    modal.DialogResult = DialogResult.Cancel;
+            }
+        };
+        driver.Start();
+        command.PerformClick();
+        dialogError?.Throw();
+        Assert.False(driver.Enabled, "The menu did not open a modal dialog.");
+    }
+
     private sealed class EntraCatalog(bool abandon) : QueueCatalog
     {
         internal CancellationToken RequestToken;

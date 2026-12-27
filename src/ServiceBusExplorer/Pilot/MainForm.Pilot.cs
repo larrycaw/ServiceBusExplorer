@@ -87,6 +87,7 @@ namespace ServiceBusExplorer.Forms
             connectUsingEntraToolStripMenuItem.Text = "Connect with Microsoft Entra";
             connectUsingEntraToolStripMenuItem.DropDownItems.Add("System browser", null, async (_, __) => await ConnectEntraAsync(false));
             connectUsingEntraToolStripMenuItem.DropDownItems.Add("Windows broker", null, async (_, __) => await ConnectEntraAsync(true));
+            AddPilotServiceAction("Inspect Event Hub (SAS)", InspectEventHubAsync);
             savedConnectionsToolStripMenuItem.Visible = false;
             logOutFromEntraToolStripMenuItem.Visible = false;
             manageArmEventHubMenuItem.Visible = false;

@@ -58,6 +58,19 @@ Closing stops new work and drains accepted completions within their lock deadlin
 2. Select B/shared, directly right-click A/shared, open its listener, check its title, and select B/shared again in the tree. Start the listener and verify A's row. Allow the lock to expire or close without completing. Independently Peek both and confirm both messages remain.
 3. Reopen A/shared, start, select its recorded delivery, and click **Complete selected** once. Close. Independently Peek both subscriptions from the beginning and verify A's message is gone and B's original ID/body remains. Capture cursor-free evidence without credentials and remove the disposable fixtures.
 
+## Inspect an Event Hub
+
+1. Choose **File → Inspect Event Hub (SAS)**. This read-only check retrieves the hub description without consuming events.
+2. In **Namespace SAS key connection string**, enter a public Azure Event Hubs namespace connection string with an `sb://<namespace>.servicebus.windows.net/` endpoint, `SharedAccessKeyName` and `SharedAccessKey`. The pilot rejects entity-scoped strings containing `EntityPath` and pre-issued SAS tokens (`SharedAccessSignature`).
+3. In **Event Hub name**, enter one hub name, such as `orders`. Omit the namespace, URL and partition path. Select **OK** and check the log for the hub, partition count and status.
+
+For the positive check, use a dedicated test namespace policy with **Manage**. This right also grants Send and Listen. Avoid the namespace root key and keep credentials out of logs and screenshots. See Microsoft's [Event Hubs SAS rights](https://learn.microsoft.com/en-us/azure/event-hubs/authorize-access-shared-access-signature) and [Get Event Hub request](https://learn.microsoft.com/en-us/rest/api/eventhub/get-event-hub).
+
+### Pending live checks on Windows
+
+- [ ] Inspect a known nonproduction hub and compare its name, partition count and status with Azure.
+- [ ] Repeat with a validly formatted namespace key that lacks access. Confirm HTTP 401 or 403 with safe guidance and no credential or response details.
+
 ## Verify against Framework
 
 From the repository root, build and run the release-default solution with matching version values.
