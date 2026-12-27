@@ -29,7 +29,7 @@ public sealed partial class PilotQueueTests
         using var http = new HttpClient(transport);
         var client = RegistrationClient(http);
         using var main = new MainForm("");
-        await WithDialog<TextForm>(main, () => main.EditRegistrationAsync(client, RegistrationId, default), dialog =>
+        await WithDialog<TextForm>(main, () => main.EditRegistrationAsync(client, RegistrationId, TestContext.Current.CancellationToken), dialog =>
         {
             Assert.Equal(OriginalTemplate, dialog.Content);
             var input = Find<TextBox>(dialog, "txtContent");
@@ -51,7 +51,7 @@ public sealed partial class PilotQueueTests
             input.Text = EditedTemplate;
             ok.PerformClick();
         });
-        await WithDialog<TextForm>(main, () => main.EditRegistrationAsync(client, RegistrationId, default), dialog =>
+        await WithDialog<TextForm>(main, () => main.EditRegistrationAsync(client, RegistrationId, TestContext.Current.CancellationToken), dialog =>
         {
             Assert.Equal(EditedTemplate, dialog.Content);
             dialog.DialogResult = DialogResult.Cancel;
@@ -78,7 +78,7 @@ public sealed partial class PilotQueueTests
         var client = RegistrationClient(http);
         using var main = new MainForm("");
         main.Show();
-        await WithDialog<TextForm>(main, () => main.EditRegistrationAsync(client, RegistrationId, default), dialog =>
+        await WithDialog<TextForm>(main, () => main.EditRegistrationAsync(client, RegistrationId, TestContext.Current.CancellationToken), dialog =>
         {
             Find<TextBox>(dialog, "txtContent").Text = EditedTemplate;
             Find<Button>(dialog, "btnOk").PerformClick();
@@ -103,7 +103,7 @@ public sealed partial class PilotQueueTests
 
         // Only an explicit reopen fetches the current version. The draft remains available.
         transport.Field("BodyTemplate").ReplaceNodes(new XCData("{\"order\":3}"));
-        await WithDialog<TextForm>(main, () => main.EditRegistrationAsync(client, RegistrationId, default), dialog =>
+        await WithDialog<TextForm>(main, () => main.EditRegistrationAsync(client, RegistrationId, TestContext.Current.CancellationToken), dialog =>
         {
             Assert.Equal("{\"order\":3}", dialog.Content);
             Assert.Equal(EditedTemplate + " ", draft.Content);
@@ -121,7 +121,7 @@ public sealed partial class PilotQueueTests
     [InlineData("network")]
     public Task InterruptedRegistrationUpdateKeepsExactDraftAndDoesNotResend(string failure) => OnDesktopThread(async () =>
     {
-        using var operation = new CancellationTokenSource();
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         bool canceled = false;
         var transport = new RegistrationTransport
         {
@@ -159,7 +159,7 @@ public sealed partial class PilotQueueTests
     [Fact]
     public Task CancelWhileEditingKeepsTheDraftAndReportsNoSend() => OnDesktopThread(async () =>
     {
-        using var operation = new CancellationTokenSource();
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         var transport = new RegistrationTransport();
         using var http = new HttpClient(transport);
         using var main = new MainForm("");
@@ -197,7 +197,7 @@ public sealed partial class PilotQueueTests
         using var main = new MainForm("");
         main.Show();
         var log = Find<ListBox>(main, "lstLog").Items;
-        var edit = WithDialog<TextForm>(main, () => main.EditRegistrationAsync(RegistrationClient(http), RegistrationId, default), dialog =>
+        var edit = WithDialog<TextForm>(main, () => main.EditRegistrationAsync(RegistrationClient(http), RegistrationId, TestContext.Current.CancellationToken), dialog =>
         {
             Assert.Contains("unsaved edits are lost on exit", Find<Grouper>(dialog, "grouperCaption").GroupTitle);
             Find<TextBox>(dialog, "txtContent").Text = EditedTemplate;
@@ -205,7 +205,7 @@ public sealed partial class PilotQueueTests
         });
         try
         {
-            await sending.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await sending.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
             main.Close();
             Assert.True(main.Visible);
             Assert.Equal("Wait for the registration update to finish before closing.", log.Cast<string>().Last());
@@ -237,7 +237,7 @@ public sealed partial class PilotQueueTests
     [Fact]
     public Task RegistrationFetchHonorsAnIndependentOperationToken() => OnDesktopThread(async () =>
     {
-        using var operation = new CancellationTokenSource();
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         var transport = new RegistrationTransport
         {
             BeforeResponse = (_, token) =>
@@ -270,7 +270,7 @@ public sealed partial class PilotQueueTests
         }
         using var http = new HttpClient(transport);
         using var main = new MainForm("");
-        await main.EditRegistrationAsync(RegistrationClient(http), RegistrationId, default);
+        await main.EditRegistrationAsync(RegistrationClient(http), RegistrationId, TestContext.Current.CancellationToken);
         Assert.Equal(guidance, Find<ListBox>(main, "lstLog").Items.Cast<string>().Last());
         Assert.Empty(main.OwnedForms);
         Assert.Equal(new[] { "GET" }, transport.Requests);
@@ -287,7 +287,7 @@ public sealed partial class PilotQueueTests
         transport.Field("BodyTemplate").ReplaceNodes(new XCData(broken));
         using var http = new HttpClient(transport);
         using var main = new MainForm("");
-        await WithDialog<TextForm>(main, () => main.EditRegistrationAsync(RegistrationClient(http), RegistrationId, default), dialog =>
+        await WithDialog<TextForm>(main, () => main.EditRegistrationAsync(RegistrationClient(http), RegistrationId, TestContext.Current.CancellationToken), dialog =>
         {
             Assert.Equal(broken, dialog.Content);
             var input = Find<TextBox>(dialog, "txtContent");
@@ -325,7 +325,8 @@ public sealed partial class PilotQueueTests
         await WithDialog<ParameterForm>(main, async () =>
         {
             command.PerformClick();
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
             while (!command.Enabled) await Task.Delay(10, timeout.Token);
         }, prompt =>
         {
@@ -349,11 +350,11 @@ public sealed partial class PilotQueueTests
     {
         var transport = new RegistrationTransport();
         using var http = new HttpClient(transport);
-        var client = RegistrationClient(http);
-        var first = await client.GetRegistrationAsync<RegistrationDescription>(RegistrationId);
+        INotificationHubClient client = RegistrationClient(http);
+        var first = await client.GetRegistrationAsync<RegistrationDescription>(RegistrationId, TestContext.Current.CancellationToken);
         Assert.Equal("1", first.ETag);
         Assert.True(RegistrationTemplateEditor.UpdateProperty(first, "BodyTemplate", EditedTemplate));
-        var updated = await client.UpdateRegistrationAsync(first);
+        var updated = await client.UpdateRegistrationAsync(first, TestContext.Current.CancellationToken);
         Assert.Equal("2", updated.ETag);
         XNamespace atom = "http://www.w3.org/2005/Atom";
         Assert.Equal(atom + "entry", transport.Entry.Name);
@@ -361,12 +362,12 @@ public sealed partial class PilotQueueTests
         Assert.Equal("application/xml", (string)content.Attribute("type"));
         var record = Assert.Single(content.Elements());
         Assert.Equal("2", (string)record.Element(record.Name.Namespace + "ETag"));
-        var reopened = await client.GetRegistrationAsync<RegistrationDescription>(RegistrationId);
+        var reopened = await client.GetRegistrationAsync<RegistrationDescription>(RegistrationId, TestContext.Current.CancellationToken);
         Assert.Equal("2", reopened.ETag);
         Assert.Equal(EditedTemplate, RegistrationTemplateEditor.ReadBody(reopened));
         transport.ExpectedBody = OriginalTemplate;
         Assert.True(RegistrationTemplateEditor.UpdateProperty(reopened, "BodyTemplate", OriginalTemplate));
-        var second = await client.UpdateRegistrationAsync(reopened);
+        var second = await client.UpdateRegistrationAsync(reopened, TestContext.Current.CancellationToken);
         Assert.Equal("3", second.ETag);
         Assert.Equal(new[] { "GET", "PUT", "GET", "PUT" }, transport.Requests);
         Assert.Equal(2, transport.ValidatedWrites);
