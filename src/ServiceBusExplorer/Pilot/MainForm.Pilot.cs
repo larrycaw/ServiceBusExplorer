@@ -331,19 +331,30 @@ namespace ServiceBusExplorer.Forms
                 var guidance = EntraFailureMessage(method, error);
                 if (guidance != null) return guidance;
             }
+            if (error is UnauthorizedAccessException)
+                return "Queue discovery access denied. " + QueueAccessGuidance(method);
             if (error is Azure.RequestFailedException request)
             {
-                var hint = method == SignInMethod.NamespaceSas ? "SAS policy" : "discovery";
-                return $"Queue discovery failed (HTTP {request.Status}). Check the namespace and {hint} permissions.";
+                var guidance = request.Status == 401 || request.Status == 403
+                    ? QueueAccessGuidance(method) : "Check the namespace and service availability.";
+                return $"Queue discovery failed (HTTP {request.Status}). {guidance}";
             }
             return $"Connection failed ({error.GetType().Name}).";
         }
+
+        private static string QueueAccessGuidance(SignInMethod method) =>
+            method == SignInMethod.NamespaceSas
+                ? "Check that the namespace SAS policy grants Manage."
+                : "Check the namespace tenant and your account's permission to list queues at namespace scope. " +
+                  "Azure Service Bus Data Owner or equivalent queue management permissions allow discovery.";
 
         private static string EntraFailureMessage(SignInMethod method, Exception error)
         {
             if (method == SignInMethod.WindowsBroker && DesktopEntraConnection.IsBrokerLoadFailure(error))
                 return "Windows broker could not load or initialize its native component. " +
                     "Restore the complete Windows x64 pilot build including msalruntime.dll, or choose File > Connect with Microsoft Entra > System browser.";
+            if (method == SignInMethod.WindowsBroker && DesktopEntraConnection.IsBrokerUnavailable(error))
+                return "Windows broker is unavailable. Choose File > Connect with Microsoft Entra > System browser to try browser sign-in.";
             if (error is Azure.Identity.AuthenticationFailedException || error is Microsoft.Identity.Client.MsalException)
             {
                 var mode = method == SignInMethod.WindowsBroker ? "Windows broker" : "System browser";
