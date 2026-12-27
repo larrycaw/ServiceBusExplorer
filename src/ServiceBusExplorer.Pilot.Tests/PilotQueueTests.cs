@@ -590,6 +590,191 @@ public sealed class PilotQueueTests
         }
     }
 
+    [Theory]
+    [InlineData("Advance checkpoint", true)]
+    [InlineData("Keep checkpoint", false)]
+    [InlineData("Enter", false)]
+    [InlineData("Tab then Enter", true)]
+    [InlineData("Close", false)]
+    public Task CheckpointPreviewShowsPrivateContentsAndRequiresAnExplicitAdvance(string action, bool advance) => OnDesktopThread(async () =>
+    {
+        var data = Azure.Messaging.EventHubs.EventHubsModelFactory.EventData(new BinaryData("private body"),
+            sequenceNumber: 12, offsetString: "34", properties: new Dictionary<string, object> { ["key"] = "private value" });
+        var processed = 0;
+        using var main = new MainForm(null, async (connection, hub, group, partition, limit, process, token, confirm) =>
+        {
+            Assert.Equal((NamespaceSas, "orders", "group", "0", 1), (connection, hub, group, partition, limit));
+            Assert.NotNull(confirm);
+            await process(data);
+            processed++;
+            return 1;
+        });
+        main.Show();
+        await DriveCheckpointMenuAsync(main, preview =>
+        {
+            var content = Find<TextBox>(preview, "eventPreview");
+            Assert.True(content.ReadOnly);
+            Assert.Contains("private body", content.Text);
+            Assert.Contains("private value", content.Text);
+            Assert.Contains("offset 34", preview.Text);
+            var keep = Assert.IsType<Button>(preview.AcceptButton);
+            Assert.Equal("Keep checkpoint", keep.Text);
+            Assert.Same(preview.CancelButton, keep);
+            if (action == "Enter" || action == "Tab then Enter")
+            {
+                const int keyDown = 0x0100;
+                if (action == "Tab then Enter")
+                {
+                    keep.Select();
+                    var tab = Message.Create(keep.Handle, keyDown, (IntPtr)Keys.Tab, IntPtr.Zero);
+                    Assert.True(keep.PreProcessMessage(ref tab));
+                    Assert.Equal("Advance checkpoint", Assert.IsType<Button>(preview.ActiveControl).Text);
+                }
+                var enter = Message.Create(preview.Handle, keyDown, (IntPtr)Keys.Enter, IntPtr.Zero);
+                Assert.True(preview.PreProcessMessage(ref enter));
+            }
+            else if (action == "Close") preview.Close();
+            else preview.Controls.OfType<FlowLayoutPanel>().Single().Controls.OfType<Button>()
+                .Single(b => b.Text == action).PerformClick();
+        });
+        Assert.Equal(advance ? 1 : 0, processed);
+        var log = Find<ListBox>(main, "lstLog").Items.Cast<string>().ToList();
+        Assert.Equal(advance ? "Event Hub checkpoint advanced." : "The checkpoint was not advanced.", log.Last());
+        Assert.DoesNotContain(log, line => line.Contains("private"));
+        await CloseAsync(main);
+    });
+
+    [Fact]
+    public Task CheckpointMenuDistinguishesEventHubDenialFromLocalFileFailure() => OnDesktopThread(async () =>
+    {
+        using var main = new MainForm(null, (_, _, _, _, _, _, _, _) =>
+            Task.FromException<int>(new UnauthorizedAccessException("private service details")));
+        main.Show();
+        await DriveCheckpointMenuAsync(main, null);
+        var log = Find<ListBox>(main, "lstLog").Items.Cast<string>().ToArray();
+        Assert.Contains("Event Hub access denied", log.Last());
+        Assert.Contains("Listen", log.Last());
+        Assert.DoesNotContain("file", log.Last(), StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(log, line => line.Contains("private") || line.Contains(NamespaceSas));
+        await CloseAsync(main);
+    });
+
+    [Fact]
+    public Task CheckpointMenuReportsSafeRecoveryAfterSaveConflict() => OnDesktopThread(async () =>
+    {
+        var attempts = 0;
+        var data = Azure.Messaging.EventHubs.EventHubsModelFactory.EventData(new BinaryData("private"), offsetString: "34");
+        using var main = new MainForm(null, async (_, _, _, _, _, process, _, _) =>
+        {
+            attempts++;
+            await process(data);
+            throw new System.IO.IOException("private file details");
+        });
+        main.Show();
+        await DriveCheckpointMenuAsync(main, preview => preview.Controls.OfType<FlowLayoutPanel>().Single()
+            .Controls.OfType<Button>().Single(b => b.Text == "Advance checkpoint").PerformClick());
+        var log = Find<ListBox>(main, "lstLog").Items.Cast<string>().ToArray();
+        Assert.Equal("Checkpoint access failed. Check file access, reconcile changes from other sessions and reopen the reader.", log.Last());
+        Assert.DoesNotContain(log, line => line.Contains("private"));
+        Assert.Equal(1, attempts);
+        await CloseAsync(main);
+    });
+
+    [Fact]
+    public Task CheckpointPreviewDriverClosesTheModalAndRethrowsTheScriptFailure() => OnDesktopThread(async () =>
+    {
+        var data = Azure.Messaging.EventHubs.EventHubsModelFactory.EventData(new BinaryData("sample"), offsetString: "34");
+        using var main = new MainForm(null, async (_, _, _, _, _, process, _, _) => { await process(data); return 1; });
+        main.Show();
+        var failure = new InvalidOperationException("Missing preview button");
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            DriveCheckpointMenuAsync(main, _ => throw failure));
+        Assert.Same(failure, error);
+        Assert.Empty(main.OwnedForms);
+        Assert.Equal("The checkpoint was not advanced.", Find<ListBox>(main, "lstLog").Items.Cast<string>().Last());
+        await CloseAsync(main);
+    });
+
+    [Theory]
+    [InlineData("private malformed input", "orders")]
+    [InlineData(NamespaceSas + ";EntityPath=private", "orders")]
+    [InlineData(NamespaceSas, "private/path")]
+    public Task InvalidCheckpointTargetShowsSafeGuidanceBeforeReading(string connection, string hub) => OnDesktopThread(async () =>
+    {
+        var reads = 0;
+        using var main = new MainForm(null, (_, _, _, _, _, _, _, _) => { reads++; return Task.FromResult(0); });
+        main.Show();
+        var log = Find<ListBox>(main, "lstLog");
+        var before = log.Items.Count;
+        await DriveCheckpointMenuAsync(main, null, connection, hub);
+        Assert.Equal(0, reads);
+        Assert.Equal("Invalid Event Hub input. Enter a public namespace SAS key connection string and a single Event Hub name.",
+            Assert.Single(log.Items.Cast<string>().Skip(before)));
+        await CloseAsync(main);
+    });
+
+    private static void DriveCheckpointDialog(Form modal, bool isPrompt, string connection, string hub,
+        Action<CheckpointEventForm> inspect)
+    {
+        if (isPrompt)
+        {
+            var prompt = Assert.IsType<ParameterForm>(modal);
+            Find<TextBox>(prompt, "txtNamespace SAS key connection string").Text = connection;
+            Find<TextBox>(prompt, "txtEvent Hub name").Text = hub;
+            Find<TextBox>(prompt, "txtConsumer group").Text = "group";
+            Find<TextBox>(prompt, "txtPartition ID").Text = "0";
+            Find<Button>(prompt, "btnOk").PerformClick();
+        }
+        else
+        {
+            Assert.NotNull(inspect);
+            inspect(Assert.IsType<CheckpointEventForm>(modal));
+        }
+    }
+
+    private static async Task DriveCheckpointMenuAsync(MainForm main, Action<CheckpointEventForm> inspect,
+        string connection = NamespaceSas, string hub = "orders")
+    {
+        var file = (ToolStripMenuItem)Assert.Single(main.Controls.OfType<MenuStrip>()).Items["fileToolStripMenuItem"];
+        var command = file.DropDownItems.Cast<ToolStripItem>().Single(item => item.Text == "Read next Event Hub event from checkpoint");
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo error = null;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var driver = new System.Windows.Forms.Timer { Interval = 10 };
+        var dialogs = 0;
+        driver.Tick += (_, _) =>
+        {
+            var modal = main.OwnedForms.FirstOrDefault(form => form.Modal);
+            if (modal == null) return;
+            try
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                dialogs++;
+                DriveCheckpointDialog(modal, dialogs == 1, connection, hub, inspect);
+                Assert.NotEqual(DialogResult.None, modal.DialogResult);
+            }
+            catch (Exception ex)
+            {
+                error ??= System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+                modal.DialogResult = DialogResult.Cancel;
+            }
+        };
+        driver.Start();
+        command.PerformClick();
+        while (!command.Enabled)
+        {
+            // Leave the driver running until a timed-out modal has unwound.
+            if (timeout.IsCancellationRequested && !main.OwnedForms.Any(form => form.Modal))
+            {
+                error?.Throw();
+                timeout.Token.ThrowIfCancellationRequested();
+            }
+            await Task.Delay(10);
+        }
+        driver.Stop();
+        error?.Throw();
+        Assert.Equal(inspect == null ? 1 : 2, dialogs);
+    }
+
     [Fact]
     public async Task AcceptsANamespaceKeyWithoutOpeningANetworkConnection()
     {

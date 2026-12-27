@@ -1,9 +1,16 @@
 using System;
+using System.IO;
 using System.Threading.Tasks;
 using Microsoft.ServiceBus.Messaging;
 
 namespace ServiceBusExplorer.Helpers
 {
+    internal sealed class StaleCheckpointException : IOException
+    {
+        public StaleCheckpointException()
+            : base("The checkpoint changed while this reader was active. Restart the listener to use the current position.") { }
+    }
+
     // One instance per reader. Only successfully processed events may advance its checkpoint.
     public sealed class EventHubCheckpointBatch
     {
@@ -44,8 +51,19 @@ namespace ServiceBusExplorer.Helpers
             // Pending was accepted while enabled; turning off must not discard eligible progress.
             if (pending != null)
             {
-                await checkpoint(pending).ConfigureAwait(false);
+                try { await checkpoint(pending).ConfigureAwait(false); }
+                catch (StaleCheckpointException)
+                {
+                    // A superseded position cannot be retried at shutdown. Other failures remain retryable.
+                    Reset();
+                    throw;
+                }
             }
+            Reset();
+        }
+
+        private void Reset()
+        {
             pending = null;
             count = 0;
             lastFlush = utcNow();

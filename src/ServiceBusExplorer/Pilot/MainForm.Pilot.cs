@@ -88,6 +88,7 @@ namespace ServiceBusExplorer.Forms
             connectUsingEntraToolStripMenuItem.DropDownItems.Add("System browser", null, async (_, __) => await ConnectEntraAsync(false));
             connectUsingEntraToolStripMenuItem.DropDownItems.Add("Windows broker", null, async (_, __) => await ConnectEntraAsync(true));
             AddPilotServiceAction("Inspect Event Hub (SAS)", InspectEventHubAsync);
+            AddPilotServiceAction("Read next Event Hub event from checkpoint", ReadCheckpointEventAsync);
             savedConnectionsToolStripMenuItem.Visible = false;
             logOutFromEntraToolStripMenuItem.Visible = false;
             manageArmEventHubMenuItem.Visible = false;
