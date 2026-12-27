@@ -1,9 +1,11 @@
 using System;
 using System.ComponentModel;
+using System.Drawing;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Azure.Messaging.ServiceBus;
 using ServiceBusExplorer.Helpers;
+using ServiceBusExplorer.UIHelpers.Theming;
 using ServiceBusExplorer.Utilities.Helpers;
 
 namespace ServiceBusExplorer.Forms
@@ -110,14 +112,33 @@ namespace ServiceBusExplorer.Forms
             }
 
             grouperMessageCustomProperties.Padding = new Padding(LogicalToDeviceUnits(16), LogicalToDeviceUnits(32),
-                LogicalToDeviceUnits(14), 0);
+                LogicalToDeviceUnits(16), 0);
             propertiesDataGridView.Dock = DockStyle.Fill;
             propertiesDataGridView.BringToFront(); // Reserve the bottom-docked legend before filling the panel.
+            propertiesDataGridView.Resize += (sender, args) => AlignFooterControlsWithPropertiesGrid();
+            AlignFooterControlsWithPropertiesGrid();
 
             chkAutoindent.Anchor = AnchorStyles.Top | AnchorStyles.Left;
             grouperMessageText.Layout += (sender, args) =>
                 chkAutoindent.Left = grouperMessageText.ClientSize.Width - LogicalToDeviceUnits(32) - chkAutoindent.Width;
             grouperMessageText.PerformLayout();
+        }
+
+        private void AlignFooterControlsWithPropertiesGrid()
+        {
+            var gridLeft = propertiesDataGridView.Left;
+            var gridRight = propertiesDataGridView.Right;
+            for (var parent = propertiesDataGridView.Parent; parent != null && parent != this; parent = parent.Parent)
+            {
+                gridLeft += parent.Left;
+                gridRight += parent.Left;
+            }
+
+            var spacing = LogicalToDeviceUnits(12);
+            lblReceiverInspector.Left = gridLeft;
+            cboSenderInspector.Left = lblReceiverInspector.Right + spacing;
+            cboBodyType.Left = gridRight - cboBodyType.Width;
+            lblBody.Left = cboBodyType.Left - spacing - lblBody.Width;
         }
 
         private async void btnSubmit_Click(object sender, EventArgs e) => await SendComposedMessageAsync();
