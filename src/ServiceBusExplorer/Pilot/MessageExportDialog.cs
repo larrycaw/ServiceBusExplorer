@@ -1,5 +1,4 @@
 using System;
-using System.Globalization;
 using System.IO;
 using System.Windows.Forms;
 using ServiceBusExplorer.Utilities.Helpers;
@@ -45,7 +44,7 @@ namespace ServiceBusExplorer.Helpers
             dialog.Title = batch ? "Save selected messages" : "Save message";
             dialog.RestoreDirectory = true;
             dialog.Filter = "JSON template (*.json)|*.json" + (batch ? "" : "|Binary file (body only) (*.bin)|*.bin");
-            dialog.FileName = "BrokeredMessage_" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+            dialog.FileName = FormattableString.Invariant($"BrokeredMessage_{DateTime.UtcNow:yyyyMMdd-HHmmss}");
             // Confirm the final path, including the extension selected by the user.
             dialog.AddExtension = false;
             dialog.OverwritePrompt = false;

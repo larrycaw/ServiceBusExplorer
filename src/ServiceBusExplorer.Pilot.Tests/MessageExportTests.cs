@@ -185,9 +185,12 @@ public sealed class MessageExportTests : IDisposable
     [InlineData("LPT1x.part.json")]
     public void DeviceNamePrefixesAreAllowedOnOrdinaryFiles(string name)
     {
-        var path = Path.Combine(directory.FullName, name);
+        var path = Path.Combine(directory.FullName, Path.GetFileName(name));
         PilotMessageExport.Write(path, [Text("ok")], overwrite: false);
-        Assert.Equal("ok", JsonSerializerHelper.Deserialize<BrokeredMessageTemplate>(File.ReadAllText(path)).Message);
+        var file = Assert.Single(directory.GetFiles());
+        Assert.Equal(name, file.Name);
+        using var stream = file.OpenRead();
+        Assert.Equal("ok", JsonSerializerHelper.Deserialize<BrokeredMessageTemplate>(stream).Message);
     }
 
     private static DesktopMessage Text(string text) => new(new ServiceBusMessage(text));
