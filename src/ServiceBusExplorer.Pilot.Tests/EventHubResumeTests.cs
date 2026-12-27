@@ -95,11 +95,11 @@ public class EventHubResumeTests
     public async Task LegacyIdentityRequiresConfirmationOnlyForShortOnlyPartition(bool full, bool legacy)
     {
         const string host = "sample.servicebus.windows.net";
-        bool Found(string name) => name == host ? full : legacy;
+        long? Found(string name) => (name == host ? full : legacy) ? 10L : null;
         var selected = EventHubCheckpointIdentity.SelectNamespace(host, "sample", Found);
         var prompts = new List<string>();
-        Task<bool> Confirm(string name) { prompts.Add(name); return Task.FromResult(true); }
-        Assert.Equal(!full && legacy ? "sample" : host, await DesktopEventHubReader.ConfirmNamespaceAsync(host, selected, Confirm));
+        Task<LegacyCheckpointChoice> Confirm(string name) { prompts.Add(name); return Task.FromResult(LegacyCheckpointChoice.UseLegacy); }
+        Assert.Equal(!full && legacy ? "sample" : host, await DesktopEventHubReader.ConfirmNamespaceAsync(host, selected, Confirm, TestContext.Current.CancellationToken));
         Assert.Equal(!full && legacy ? new[] { "sample" } : Array.Empty<string>(), prompts);
     }
 
@@ -111,7 +111,7 @@ public class EventHubResumeTests
     {
         var lookups = new List<string>();
         var error = Assert.ThrowsAny<ArgumentException>(() =>
-            EventHubCheckpointIdentity.SelectNamespace(host, "sample", key => { lookups.Add(key); return true; }));
+            EventHubCheckpointIdentity.SelectNamespace(host, "sample", key => { lookups.Add(key); return 1L; }));
         Assert.Equal("host", error.ParamName);
         Assert.Empty(lookups);
     }
@@ -121,18 +121,21 @@ public class EventHubResumeTests
     {
         const string host = "sample.servicebus.windows.net";
         var missing = await Assert.ThrowsAsync<CheckpointConfirmationException>(() =>
-            DesktopEventHubReader.ConfirmNamespaceAsync(host, "sample", null));
+            DesktopEventHubReader.ConfirmNamespaceAsync(host, "sample", null, TestContext.Current.CancellationToken));
         Assert.Contains("requires explicit namespace confirmation", missing.Message);
-        var decline = await Assert.ThrowsAsync<CheckpointConfirmationException>(() =>
-            DesktopEventHubReader.ConfirmNamespaceAsync(host, "sample", _ => Task.FromResult(false)));
-        Assert.Contains("declined", decline.Message);
+        Assert.Equal(host, await DesktopEventHubReader.ConfirmNamespaceAsync(host, "sample",
+            _ => Task.FromResult(LegacyCheckpointChoice.UseExactHost), TestContext.Current.CancellationToken));
+        var cancel = await Assert.ThrowsAsync<CheckpointConfirmationException>(() =>
+            DesktopEventHubReader.ConfirmNamespaceAsync(host, "sample", _ => Task.FromResult(LegacyCheckpointChoice.Cancel),
+                TestContext.Current.CancellationToken));
+        Assert.Contains("canceled", cancel.Message);
 
-        using var stop = new CancellationTokenSource();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         var cancelled = await Assert.ThrowsAsync<OperationCanceledException>(() =>
             DesktopEventHubReader.ConfirmNamespaceAsync(host, "sample", _ =>
             {
                 stop.Cancel();
-                return Task.FromResult(false);
+                return Task.FromResult(LegacyCheckpointChoice.Cancel);
             }, stop.Token));
         Assert.Equal(stop.Token, cancelled.CancellationToken);
     }
@@ -153,7 +156,7 @@ public class EventHubResumeTests
     [InlineData(2)]
     public async Task SuccessfulCallbackSavesBeforeStopping(int limit)
     {
-        using var stop = new CancellationTokenSource();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         var steps = new List<string>();
         var read = DesktopEventHubReader.ProcessEventsAsync(Events(() => steps.Add("read")), limit, data =>
         {
@@ -187,7 +190,7 @@ public class EventHubResumeTests
             Assert.Equal(new[] { "10" }, saved);
             if (cancel) throw new OperationCanceledException();
             throw new InvalidOperationException();
-        }, data => saved.Add(data.OffsetString), default);
+        }, data => saved.Add(data.OffsetString), TestContext.Current.CancellationToken);
         if (cancel) await Assert.ThrowsAsync<OperationCanceledException>(() => read);
         else await Assert.ThrowsAsync<InvalidOperationException>(() => read);
         Assert.Equal(new[] { "10" }, saved);
@@ -204,7 +207,7 @@ public class EventHubResumeTests
             """);
         var before = File.ReadAllBytes(file.Path);
         await Assert.ThrowsAsync<IOException>(() =>
-            DesktopEventHubReader.ReadAsync(consumer, "1", 1, _ => throw new InvalidOperationException()));
+            DesktopEventHubReader.ReadAsync(consumer, "1", 1, _ => throw new InvalidOperationException(), TestContext.Current.CancellationToken));
         Assert.Null(EventProcessorCheckpointHelper.GetLease(consumer.FullyQualifiedNamespace, "hub", "group"));
         Assert.Equal(before, File.ReadAllBytes(file.Path));
     }
@@ -216,7 +219,7 @@ public class EventHubResumeTests
         var denied = new UnauthorizedAccessException("private service details");
         await using var consumer = new OfflineConsumer { ReadFailure = denied };
         var error = await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
-            DesktopEventHubReader.ReadAsync(consumer, "0", 1, _ => throw new InvalidOperationException()));
+            DesktopEventHubReader.ReadAsync(consumer, "0", 1, _ => throw new InvalidOperationException(), TestContext.Current.CancellationToken));
         Assert.Same(denied, error);
         Assert.False(File.Exists(file.Path));
     }
@@ -244,7 +247,7 @@ public class EventHubResumeTests
                 {
                     processed = true;
                     return Task.CompletedTask;
-                }));
+                }, TestContext.Current.CancellationToken));
             Assert.Equal(onSave, processed);
             Assert.IsType<UnauthorizedAccessException>(error.InnerException);
             Assert.DoesNotContain(file.Path, error.Message);
@@ -261,11 +264,11 @@ public class EventHubResumeTests
     {
         using var file = new IsolatedCheckpoints();
         await using var consumer = new OfflineConsumer();
-        Task<int> Read(Func<EventData, Task> callback) => DesktopEventHubReader.ReadAsync(consumer, "0", 1, callback);
+        Task<int> Read(Func<EventData, Task> callback) => DesktopEventHubReader.ReadAsync(consumer, "0", 1, callback, TestContext.Current.CancellationToken);
         await Assert.ThrowsAsync<OperationCanceledException>(() => Read(async _ =>
         {
             var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                Read(_ => Task.CompletedTask).WaitAsync(TimeSpan.FromSeconds(2)));
+                Read(_ => Task.CompletedTask).WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken));
             Assert.Contains("already active", failure.Message);
             throw new OperationCanceledException();
         }));
@@ -294,14 +297,14 @@ public class EventHubResumeTests
         });
         File.WriteAllText(file.Path, initial);
         var confirmations = 0;
-        Task<bool> Confirm(string name)
+        Task<LegacyCheckpointChoice> Confirm(string name)
         {
             Assert.Equal("offline", name);
             confirmations++;
-            return Task.FromResult(true);
+            return Task.FromResult(LegacyCheckpointChoice.UseLegacy);
         }
         Task<int> Read(Func<EventData, Task> process) =>
-            DesktopEventHubReader.ReadAsync(consumer, "0", 1, process, default, Confirm);
+            DesktopEventHubReader.ReadAsync(consumer, "0", 1, process, TestContext.Current.CancellationToken, Confirm);
 
         await Assert.ThrowsAsync<OperationCanceledException>(() => Read(_ => throw new OperationCanceledException()));
         Assert.Equal(initial, File.ReadAllText(file.Path));
@@ -322,6 +325,69 @@ public class EventHubResumeTests
         Assert.Equal(legacy ? 3 : 0, confirmations);
     }
 
+    [Theory]
+    [InlineData(LegacyCheckpointChoice.UseLegacy, false)]
+    [InlineData(LegacyCheckpointChoice.UseExactHost, false)]
+    [InlineData(LegacyCheckpointChoice.Cancel, false)]
+    [InlineData(LegacyCheckpointChoice.UseLegacy, true)]
+    [InlineData(LegacyCheckpointChoice.UseExactHost, true)]
+    public async Task PilotNewerLegacyChoiceUsesSameIdentityAndRejectsStaleAdvance(LegacyCheckpointChoice choice, bool externalChange)
+    {
+        using var file = new IsolatedCheckpoints();
+        await using var consumer = new OfflineConsumer();
+        var host = consumer.FullyQualifiedNamespace;
+        void External(long sequence) => File.WriteAllText(file.Path, JsonConvert.SerializeObject(new[]
+        {
+            new { @namespace = host, eventHub = "hub", consumerGroup = "group",
+                leases = new Dictionary<string, object> { ["0"] = new { PartitionId = "0", Offset = "5", SequenceNumber = sequence } } },
+            new { @namespace = "offline", eventHub = "hub", consumerGroup = "group",
+                leases = new Dictionary<string, object> { ["0"] = new { PartitionId = "0", Offset = "6", SequenceNumber = 0L } } }
+        }));
+        External(-1);
+        var initial = File.ReadAllBytes(file.Path);
+        var observed = false;
+        var prompted = false;
+        byte[] external = null;
+        var read = DesktopEventHubReader.ReadAsync(consumer, "0", 1, _ =>
+        {
+            observed = true;
+            if (externalChange)
+            {
+                External(2);
+                external = File.ReadAllBytes(file.Path);
+                // A refresh by another reader must not legitimize this Advance.
+                EventProcessorCheckpointHelper.ReadCheckpoints();
+            }
+            return Task.CompletedTask;
+        }, TestContext.Current.CancellationToken, _ => { prompted = true; return Task.FromResult(choice); });
+
+        if (choice == LegacyCheckpointChoice.Cancel)
+        {
+            await Assert.ThrowsAsync<CheckpointConfirmationException>(() => read);
+            Assert.False(observed);
+            Assert.Equal(initial, File.ReadAllBytes(file.Path));
+        }
+        else
+        {
+            if (externalChange)
+            {
+                await Assert.ThrowsAnyAsync<IOException>(() => read);
+                Assert.Equal(external, File.ReadAllBytes(file.Path));
+            }
+            else
+            {
+                Assert.Equal(1, await read);
+                Assert.Equal(choice == LegacyCheckpointChoice.UseLegacy ? "5" : "10",
+                    EventProcessorCheckpointHelper.GetLease(host, "hub", "group", "0").Offset);
+                Assert.Equal(choice == LegacyCheckpointChoice.UseLegacy ? "10" : "6",
+                    EventProcessorCheckpointHelper.GetLease("offline", "hub", "group", "0").Offset);
+            }
+            Assert.True(observed);
+            Assert.Equal(EventPosition.FromOffset(choice == LegacyCheckpointChoice.UseLegacy ? "6" : "5", false), consumer.Start);
+        }
+        Assert.True(prompted);
+    }
+
     private sealed class IsolatedCheckpoints : IDisposable
     {
         private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory();
@@ -336,7 +402,7 @@ public class EventHubResumeTests
             map = (Dictionary<string, EventProcessorCheckpointInfo>)Field("mapDictionary").GetValue(null);
             entries = new(map);
             map.Clear();
-            foreach (var name in new[] { "filePath", "itemList", "canWriteCheckpoints", "pendingSanitizedWrite", "lastReadHash", "lastReadLeases", "lastReadGroups" })
+            foreach (var name in new[] { "filePath", "itemList", "canWriteCheckpoints", "pendingSanitizedWrite", "lastReadHash", "lastReadLeases", "lastReadGroups", "pendingReaderChecks" })
             {
                 var field = Field(name);
                 original.Add(field, field.GetValue(null));

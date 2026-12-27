@@ -1,16 +1,9 @@
 using System;
-using System.IO;
 using System.Threading.Tasks;
 using Microsoft.ServiceBus.Messaging;
 
 namespace ServiceBusExplorer.Helpers
 {
-    internal sealed class StaleCheckpointException : IOException
-    {
-        public StaleCheckpointException()
-            : base("The checkpoint changed while this reader was active. Restart the listener to use the current position.") { }
-    }
-
     // One instance per reader. Only successfully processed events may advance its checkpoint.
     public sealed class EventHubCheckpointBatch
     {
