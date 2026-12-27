@@ -64,9 +64,11 @@ namespace ServiceBusExplorer.Forms
             source.ReadOnly = type.ReadOnly = data.ReadOnly = true;
             publish.Enabled = false;
             status.Text = "Publishing…";
+            HttpMessageHandler handler = null;
             try
             {
-                var result = await publisher.PublishAsync(createHandler(), source.Text, type.Text, data.Text, operation.Token);
+                handler = createHandler() ?? throw new InvalidOperationException();
+                var result = await publisher.PublishAsync(handler, source.Text, type.Text, data.Text, operation.Token);
                 if (result.Attempted) Outcome = result.Message;
                 else if (!operation.IsCancellationRequested && !IsDisposed)
                 {
@@ -75,6 +77,10 @@ namespace ServiceBusExplorer.Forms
                     publish.Enabled = true;
                     return;
                 }
+            }
+            catch (Exception) when (handler == null)
+            {
+                Outcome = "The Event Grid HTTP client could not start. No event was sent. Restart the pilot and try again.";
             }
             catch (Exception)
             {

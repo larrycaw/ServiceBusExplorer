@@ -62,6 +62,7 @@ namespace ServiceBusExplorer.Helpers
             return true;
         }
 
+        // Each call takes ownership of a fresh handler. HttpClient disposes it even if validation fails.
         internal async Task<(bool Attempted, string Message)> PublishAsync(HttpMessageHandler handler,
             string source, string type, string data, CancellationToken token, TimeProvider clock = null)
         {

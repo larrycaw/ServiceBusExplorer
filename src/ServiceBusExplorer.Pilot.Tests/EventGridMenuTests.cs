@@ -19,7 +19,10 @@ public sealed partial class PilotQueueTests
     {
         using var main = new MainForm("");
         using var handler = main.CreateServiceHandler();
+        using var next = main.CreateServiceHandler();
+        Assert.NotSame(handler, next);
         Assert.False(Assert.IsType<HttpClientHandler>(handler).AllowAutoRedirect);
+        Assert.False(Assert.IsType<HttpClientHandler>(next).AllowAutoRedirect);
         return Task.CompletedTask;
     });
 
@@ -29,6 +32,10 @@ public sealed partial class PilotQueueTests
         await RunEventGridMenuAsync("publish");
         await RunEventGridMenuAsync("cancel");
     });
+
+    [Fact]
+    public Task FileMenuReportsNoSendWhenCreatingThePublishHandlerFails() =>
+        OnDesktopThread(() => RunEventGridMenuAsync("factory failure"));
 
     [Theory]
     [InlineData("cancel")]
@@ -40,8 +47,15 @@ public sealed partial class PilotQueueTests
     private static async Task RunEventGridMenuAsync(string action)
     {
         var transports = new List<Transport>();
+        bool failCreation = false;
+        int failedCreations = 0;
         using var main = new MainForm("", () =>
         {
+            if (failCreation)
+            {
+                failedCreations++;
+                throw new InvalidOperationException("private factory failure " + Key);
+            }
             var handler = new Transport(pause: action == "cancel pending");
             transports.Add(handler);
             return handler;
@@ -86,6 +100,7 @@ public sealed partial class PilotQueueTests
                     Assert.Contains("JSON", Find<Label>(editor, "lblStatus").Text);
                     Assert.False(data.ReadOnly);
                     data.Text = Data;
+                    failCreation = action == "factory failure";
                     Assert.All(transports, handler => Assert.Equal(0, handler.Count));
                     Find<Button>(editor, action == "cancel" ? "btnCancel" : "btnPublish").PerformClick();
                 }
@@ -127,6 +142,16 @@ public sealed partial class PilotQueueTests
         {
             Assert.Empty(messages);
             Assert.All(transports, handler => Assert.Equal(0, handler.Count));
+        }
+        else if (action == "factory failure")
+        {
+            Assert.Equal(1, failedCreations);
+            Assert.All(transports, handler => Assert.Equal(0, handler.Count));
+            var message = Assert.Single(messages);
+            Assert.Contains("No event was sent", message);
+            Assert.DoesNotContain("confirm", message, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(Key, message);
+            Assert.DoesNotContain("private", message);
         }
         else
         {

@@ -80,6 +80,7 @@ public class EventGridPublisherTests
         var transport = new Transport();
         var result = await Publisher().PublishAsync(transport, source, type, data, TestContext.Current.CancellationToken);
         Assert.False(result.Attempted);
+        Assert.True(transport.Disposed);
         Assert.Equal(0, transport.Count);
         Assert.False(string.IsNullOrWhiteSpace(result.Message));
         Assert.DoesNotContain("private", result.Message);
@@ -95,6 +96,7 @@ public class EventGridPublisherTests
             var transport = new Transport();
             var result = await publisher.PublishAsync(transport, Source, Type, Data, TestContext.Current.CancellationToken);
             Assert.True(result.Attempted);
+            Assert.True(transport.Disposed);
             Assert.Equal(1, transport.Count);
             Assert.Equal(HttpMethod.Post, transport.Method);
             Assert.Equal(Endpoint + "/topics/orders:publish?api-version=2024-06-01", transport.Url);
@@ -160,6 +162,7 @@ public class EventGridPublisherTests
         stop.Cancel();
         var outcome = await send.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.True(pending.Canceled);
+        Assert.True(pending.Disposed);
         Assert.True(outcome.Attempted);
         Assert.Contains("canceled", outcome.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(pending.Event.GetProperty("id").GetString(), outcome.Message);
@@ -169,6 +172,7 @@ public class EventGridPublisherTests
         var before = new Transport();
         Assert.False((await publisher.PublishAsync(before, Source, Type, Data, stop.Token)).Attempted);
         Assert.Equal(0, before.Count);
+        Assert.True(before.Disposed);
     }
 
     [Fact]
@@ -218,6 +222,13 @@ public class EventGridPublisherTests
         internal HttpMethod Method;
         internal string Url, Authorization, MediaType;
         internal JsonElement Event;
+        internal bool Disposed { get; private set; }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) Disposed = true;
+            base.Dispose(disposing);
+        }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
