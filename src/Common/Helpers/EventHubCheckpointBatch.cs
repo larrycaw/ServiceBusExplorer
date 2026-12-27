@@ -44,8 +44,19 @@ namespace ServiceBusExplorer.Helpers
             // Pending was accepted while enabled; turning off must not discard eligible progress.
             if (pending != null)
             {
-                await checkpoint(pending).ConfigureAwait(false);
+                try { await checkpoint(pending).ConfigureAwait(false); }
+                catch (StaleCheckpointException)
+                {
+                    // A superseded position cannot be retried at shutdown. Other failures remain retryable.
+                    Reset();
+                    throw;
+                }
             }
+            Reset();
+        }
+
+        private void Reset()
+        {
             pending = null;
             count = 0;
             lastFlush = utcNow();

@@ -71,6 +71,17 @@ For the positive check, use a dedicated test namespace policy with **Manage**. T
 - [ ] Inspect a known nonproduction hub and compare its name, partition count and status with Azure.
 - [ ] Repeat with a validly formatted namespace key that lacks access. Confirm HTTP 401 or 403 with safe guidance and no credential or response details.
 
+## Event Hub checkpoint compatibility
+
+**Checkpoint selection.** The pilot and Framework offer a matching legacy short name only when that partition has no exact-host checkpoint or the legacy sequence number is strictly newer. A short name cannot identify the cloud. Choose **Yes** only if the displayed legacy checkpoint belongs to that namespace: the reader resumes and saves using that identity. **No** uses the exact-host checkpoint (or the earliest event if none exists); **Cancel** starts no reader and changes no checkpoint. An explicit Framework UTC starting time bypasses legacy selection. If a relevant saved checkpoint changes during confirmation, reading or final persistence, the stale advance is rejected. Restart the reader to select the current checkpoint; it is never silently switched or retried under a different identity.
+
+**File → Read next Event Hub event from checkpoint** then opens a preview. **Keep checkpoint** is the default. Only choose **Advance checkpoint** to save a new restart position.
+
+**Rollback compatibility.** New entries use the full namespace host. The released 6.5.0 Framework build understands exact-host and newer legacy checkpoints; earlier Framework builds that look up only the short name may miss full-host entries and replay events. Compatibility of the 6.5.0 release with this candidate still requires live verification. Before switching binaries, stop both readers, back up the checkpoint file and record the last processed position for each partition. Do not create short-name aliases across clouds. Resume only after verifying that the destination build reads the intended position.
+
+- [ ] On Windows with a disposable hub, verify Yes, No, Cancel, Keep, Advance and restart, including a competing edit before and after staging. Check the Framework listener with file persistence enabled and disabled.
+- [ ] Verify checkpoint continuity on a disposable hub when rolling back from the exact pilot candidate to the released 6.5.0 Framework binary and returning to the pilot. Pre-6.5.0 rollback remains outside this verified path.
+
 ## Verify against Framework
 
 From the repository root, build and run the release-default solution with matching version values.
