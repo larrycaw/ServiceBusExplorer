@@ -70,13 +70,7 @@ namespace ServiceBusExplorer.Forms
                 handler = createHandler() ?? throw new InvalidOperationException();
                 var result = await publisher.PublishAsync(handler, source.Text, type.Text, data.Text, operation.Token);
                 if (result.Attempted) Outcome = result.Message;
-                else if (!operation.IsCancellationRequested && !IsDisposed)
-                {
-                    status.Text = result.Message;
-                    source.ReadOnly = type.ReadOnly = data.ReadOnly = false;
-                    publish.Enabled = true;
-                    return;
-                }
+                else if (TryResumeEditing(result.Message, operation.Token)) return;
             }
             catch (Exception) when (handler == null)
             {
@@ -91,6 +85,20 @@ namespace ServiceBusExplorer.Forms
                 pending = null;
             }
 
+            ScheduleClose();
+        }
+
+        private bool TryResumeEditing(string message, CancellationToken token)
+        {
+            if (token.IsCancellationRequested || IsDisposed) return false;
+            status.Text = message;
+            source.ReadOnly = type.ReadOnly = data.ReadOnly = false;
+            publish.Enabled = true;
+            return true;
+        }
+
+        private void ScheduleClose()
+        {
             // Cancellation may finish inline during FormClosing. Let that close attempt unwind first.
             if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(Close));
         }

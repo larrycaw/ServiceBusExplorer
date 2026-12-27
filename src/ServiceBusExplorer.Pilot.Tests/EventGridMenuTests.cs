@@ -65,11 +65,56 @@ public sealed partial class PilotQueueTests
         var log = Find<ListBox>(main, "lstLog");
         Assert.DoesNotContain(log.Items.Cast<string>(), line => line.Contains(Key) || line.Contains("private"));
         var before = log.Items.Count;
+        bool opened = false, canceled = false;
+        SubmitEventGridParameters(main, command, editor =>
+        {
+            var publish = Find<Button>(editor, "btnPublish");
+            if (!opened)
+            {
+                opened = true;
+                Assert.False(command.Enabled);
+                Assert.Null(editor.AcceptButton);
+                Assert.Contains("pilot.westus-1.eventgrid.azure.net/orders", Find<Label>(editor, "lblDestination").Text);
+                var source = Find<TextBox>(editor, "txtSource");
+                var type = Find<TextBox>(editor, "txtType");
+                var data = Find<TextBox>(editor, "txtData");
+                Assert.Empty(source.Text);
+                Assert.Empty(type.Text);
+                Assert.Empty(data.Text);
+                source.Text = "/pilot/orders";
+                type.Text = "Order.Created";
+                data.Text = "{private";
+                publish.PerformClick();
+                Assert.Equal(DialogResult.None, editor.DialogResult);
+                Assert.Equal("{private", data.Text);
+                Assert.Contains("JSON", Find<Label>(editor, "lblStatus").Text);
+                Assert.False(data.ReadOnly);
+                data.Text = Data;
+                failCreation = action == "factory failure";
+                Assert.All(transports, handler => Assert.Equal(0, handler.Count));
+                Find<Button>(editor, action == "cancel" ? "btnCancel" : "btnPublish").PerformClick();
+            }
+            if (action == "cancel pending" && !canceled && transports.Last().Started.Task.IsCompleted)
+            {
+                canceled = true;
+                Assert.False(publish.Enabled);
+                Assert.True(Find<TextBox>(editor, "txtData").ReadOnly);
+                Find<Button>(editor, "btnCancel").PerformClick();
+            }
+        });
+        Assert.True(opened);
+        Assert.True(command.Enabled);
+        Assert.Empty(main.OwnedForms);
+        AssertEventGridOutcome(action, transports, failedCreations, log.Items.Cast<string>().Skip(before));
+        await CloseAsync(main);
+    }
+
+    private static void SubmitEventGridParameters(MainForm main, ToolStripItem command, Action<EventGridPublishForm> driveEditor)
+    {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
         using var driver = new System.Windows.Forms.Timer { Interval = 10 };
         ExceptionDispatchInfo error = null;
-        bool opened = false, canceled = false;
         driver.Tick += (_, _) =>
         {
             var modal = main.OwnedForms.FirstOrDefault(form => form.Modal && form.Visible);
@@ -77,40 +122,7 @@ public sealed partial class PilotQueueTests
             try
             {
                 timeout.Token.ThrowIfCancellationRequested();
-                var editor = Assert.IsType<EventGridPublishForm>(modal);
-                var publish = Find<Button>(editor, "btnPublish");
-                if (!opened)
-                {
-                    opened = true;
-                    Assert.False(command.Enabled);
-                    Assert.Null(editor.AcceptButton);
-                    Assert.Contains("pilot.westus-1.eventgrid.azure.net/orders", Find<Label>(editor, "lblDestination").Text);
-                    var source = Find<TextBox>(editor, "txtSource");
-                    var type = Find<TextBox>(editor, "txtType");
-                    var data = Find<TextBox>(editor, "txtData");
-                    Assert.Empty(source.Text);
-                    Assert.Empty(type.Text);
-                    Assert.Empty(data.Text);
-                    source.Text = "/pilot/orders";
-                    type.Text = "Order.Created";
-                    data.Text = "{private";
-                    publish.PerformClick();
-                    Assert.Equal(DialogResult.None, editor.DialogResult);
-                    Assert.Equal("{private", data.Text);
-                    Assert.Contains("JSON", Find<Label>(editor, "lblStatus").Text);
-                    Assert.False(data.ReadOnly);
-                    data.Text = Data;
-                    failCreation = action == "factory failure";
-                    Assert.All(transports, handler => Assert.Equal(0, handler.Count));
-                    Find<Button>(editor, action == "cancel" ? "btnCancel" : "btnPublish").PerformClick();
-                }
-                if (action == "cancel pending" && !canceled && transports.Last().Started.Task.IsCompleted)
-                {
-                    canceled = true;
-                    Assert.False(publish.Enabled);
-                    Assert.True(Find<TextBox>(editor, "txtData").ReadOnly);
-                    Find<Button>(editor, "btnCancel").PerformClick();
-                }
+                driveEditor(Assert.IsType<EventGridPublishForm>(modal));
             }
             catch (Exception ex)
             {
@@ -134,10 +146,10 @@ public sealed partial class PilotQueueTests
         });
         driver.Stop();
         error?.Throw();
-        Assert.True(opened);
-        Assert.True(command.Enabled);
-        Assert.Empty(main.OwnedForms);
-        var messages = log.Items.Cast<string>().Skip(before);
+    }
+
+    private static void AssertEventGridOutcome(string action, List<Transport> transports, int failedCreations, IEnumerable<string> messages)
+    {
         if (action == "cancel")
         {
             Assert.Empty(messages);
@@ -164,6 +176,5 @@ public sealed partial class PilotQueueTests
             Assert.DoesNotContain(Key, message);
             Assert.DoesNotContain("private", message);
         }
-        await CloseAsync(main);
     }
 }
