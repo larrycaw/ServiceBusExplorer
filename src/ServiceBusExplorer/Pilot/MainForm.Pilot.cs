@@ -260,7 +260,8 @@ namespace ServiceBusExplorer.Forms
 
         private bool HasOpenConnectionWindows()
         {
-            if (OwnedForms.Length == 0) return false;
+            // Recovery drafts contain only text and do not use the Service Bus connection.
+            if (OwnedForms.All(form => form is TextForm { IsRegistrationDraft: true })) return false;
             WriteToLog("Close the open message or listener windows before switching connections.");
             return true;
         }
@@ -588,7 +589,17 @@ namespace ServiceBusExplorer.Forms
             }
             if (registrationUpdatePending)
             {
-                WriteToLog("Wait for the registration update to finish before closing.");
+                if (e.CloseReason == CloseReason.UserClosing && Enabled && OwnedForms.Length == 0)
+                {
+                    // Do not accept new work that a deferred close could discard.
+                    closeAfterRegistrationUpdate = true;
+                    WriteToLog("Closing after the registration update succeeds. If it fails, your draft will stay open.");
+                    Enabled = false;
+                }
+                else if (!closeAfterRegistrationUpdate)
+                {
+                    WriteToLog("Wait for the registration update to finish before closing.");
+                }
                 return;
             }
             if (OwnedForms.OfType<TextForm>().Any(form => form.IsRegistrationDraft))
