@@ -35,9 +35,13 @@ public partial class MyForm : ThemedForm
   `ThemeManager.RegisterComponents(components)`.
 - Panels whose content is swapped at runtime should use `ThemeManager.SetHostedBackground(host)` and
   `ThemeManager.ReplaceHostedContent(...)` so new content is themed and old content is disposed.
-- Header Azure wordmark logos and matching header status text can opt into theme-adapted branding with
-  `ThemeManager.SetHeaderBrandLogo(pictureBox)` and `ThemeManager.SetHeaderBrandText(control)` (Azure blue in
-  light mode, white in dark mode, and `WindowText` in high contrast).
+- Header status text can opt into theme-adapted branding with `ThemeManager.SetHeaderBrandText(control)` (Azure
+  blue in light mode, white in dark mode, and `WindowText` in high contrast).
+- `ThemedForm` gives every window the application icon. Don't set `Icon` in a form's designer; to change the icon,
+  replace `NewServiceBusExplorerLogo.ico`.
+- `ThemedForm` also gives every window the pale blue house background. Set a `Grouper`'s `BackgroundColor` to the
+  color behind it, not white. Style buttons that are created in code with `HouseStyle.Apply(button)`; in the designer,
+  copy an existing dialog button. `HouseStyleTests` checks every form.
 - A control that needs custom behavior when the theme changes can implement `IThemeAware.ApplyTheme()`; it is
   called after the control and its children have been themed or restored.
 
@@ -50,8 +54,14 @@ public partial class MyForm : ThemedForm
   `ApplyTheme()`.
 - **Colors that carry meaning** (red/yellow/green/blue) are mapped to the palette's error, warning, success and
   accent colors, so keep using ordinary semantic colors in the designer.
+- **Disabled text:** Windows Forms ignores `ForeColor` for disabled buttons, check boxes, radio buttons and labels.
+  The dark theme repaints their text in `MutedText`, except for controls with an image, a glyph that is not on the
+  left, or a label border. Check the disabled state of those yourself.
 - **Owner-drawn tabs:** the theme sizes fixed-size tabs (`ItemSize`) to fit their text. Don't rely on a tiny
   hard-coded `ItemSize` for long captions.
+- **Tab pages:** set `BackColor` and leave `UseVisualStyleBackColor` off, otherwise Windows paints the page and its
+  tab white in the light theme. The Dashboard and Explorer tabs use `BorderlessTabControl`, which draws the same tabs
+  as the entity views and gives the frame the color of the window background in every theme.
 - **Data the user edits must not be recolored.** Color editing controls are excluded from theming on purpose.
 - **Always test both themes**, and high contrast, by changing Options > Theme. Open every new dialog and check
   hover, disabled, selected and focus states.

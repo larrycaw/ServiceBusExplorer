@@ -32,12 +32,16 @@ public class PilotEntraTests
     }
 
     [Theory]
-    [InlineData("")]
-    [InlineData("abcd1234-1234-1234-1234-123456789abc")]
-    public async System.Threading.Tasks.Task BrowserFactoryBuildsBothClientsWithTheSdkDefaults(string tenant)
+    [InlineData("", false)]
+    [InlineData("abcd1234-1234-1234-1234-123456789abc", false)]
+    [InlineData("", true)]
+    [InlineData("abcd1234-1234-1234-1234-123456789abc", true)]
+    public async Task ProductionFactoryBuildsBothClientsWithTheSdkDefaults(string tenant, bool useBroker)
     {
         var defaults = new InteractiveBrowserCredentialOptions();
-        var options = DesktopEntraConnection.CredentialOptions(tenant, false, IntPtr.Zero);
+        // Construction only: the broker owner is synthetic and no token is requested.
+        var options = DesktopEntraConnection.CredentialOptions(tenant, useBroker, useBroker ? new IntPtr(42) : IntPtr.Zero);
+        Assert.Equal(useBroker, options is InteractiveBrowserCredentialBrokerOptions);
         Assert.Equal(tenant.Length == 0 ? "organizations" : tenant, options.TenantId);
         Assert.True(Guid.TryParse(options.ClientId, out var id));
         Assert.NotEqual(Guid.Empty, id);
@@ -127,7 +131,7 @@ public class PilotEntraTests
             new OfflineCredential(), options);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
         {
-            await foreach (var _ in client.GetQueuesAsync()) { }
+            await foreach (var _ in client.GetQueuesAsync(TestContext.Current.CancellationToken)) { }
         });
         Assert.Contains("api-version=2021-05", handler.Query);
     }

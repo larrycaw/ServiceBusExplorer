@@ -36,7 +36,7 @@ namespace ServiceBusExplorer.Tests.Helpers
         public EventHubCheckpointPersistenceTests()
         {
             Directory.CreateDirectory(directory);
-            foreach (var name in new[] { "filePath", "itemList", "canWriteCheckpoints", "pendingSanitizedWrite", "lastReadHash", "lastReadLeases", "lastReadGroups" })
+            foreach (var name in new[] { "filePath", "itemList", "canWriteCheckpoints", "pendingSanitizedWrite", "lastReadHash", "lastReadLeases", "lastReadGroups", "pendingReaderChecks" })
                 saved[name] = Field(name).GetValue(null);
             savedMap = new Dictionary<string, EventProcessorCheckpointInfo>(Map);
             Map.Clear();
@@ -47,6 +47,7 @@ namespace ServiceBusExplorer.Tests.Helpers
             Field("lastReadHash").SetValue(null, null);
             Field("lastReadLeases").SetValue(null, null);
             Field("lastReadGroups").SetValue(null, null);
+            Field("pendingReaderChecks").SetValue(null, null);
         }
 
         [Theory]
@@ -215,46 +216,46 @@ namespace ServiceBusExplorer.Tests.Helpers
         [Fact]
         public void FrameworkRequiresConsentBeforeStartingAnyPartitionWithAnAmbiguousShortKey()
         {
-            const string host = "sample.servicebus.chinacloudapi.cn";
+            const string host = "sample.servicebus.windows.net";
             File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[]
             {
                 Item("sample", ("0", 99, "990"), ("1", 4, "40"), ("2", 3, "30")),
-                Item(host, ("0", 2, "20")), Item("sample.servicebus.windows.net", ("1", 5, "50"))
+                Item(host, ("0", 2, "20"), ("1", 5, "50"))
             }));
             EventProcessorCheckpointHelper.ReadCheckpoints();
-            var before = File.ReadAllText(FilePath);
+            var before = File.ReadAllBytes(FilePath);
             var status = new List<string>();
-            IReadOnlyDictionary<string, string> Resolve(Func<string, bool> confirm) =>
+            var prompts = new List<string>();
+            IReadOnlyDictionary<string, EventProcessorCheckpointHelper.ReaderCheckpoint> Resolve(Func<string, DialogResult> confirm) =>
                 PartitionListenerControl.ResolveCheckpointNamespaces(host, "sample", "hub", "$Default",
                     new[] { "0", "1", "2", "3" }, confirm, status.Add);
 
-            const string cancelled = "Legacy checkpoints were not confirmed. No reader started and no checkpoint changed.";
             Assert.Null(Resolve(null));
-            Assert.Equal(cancelled, Assert.Single(status));
+            Assert.Contains("No reader started", Assert.Single(status));
             status.Clear();
-            var prompts = new List<string>();
-            Assert.Null(Resolve(question => { prompts.Add(question); return false; }));
-            Assert.Equal(cancelled, Assert.Single(status));
+            Assert.Null(Resolve(question => { prompts.Add(question); return DialogResult.Cancel; }));
+            Assert.Contains("No reader started", Assert.Single(status));
             status.Clear();
             var prompt = Assert.Single(prompts);
             Assert.Contains("'sample'", prompt);
             Assert.Contains(host + "/hub", prompt);
-            Assert.Contains("group $Default, partitions 1, 2)", prompt);
-            Assert.Equal(before, File.ReadAllText(FilePath));
-
-            var confirmed = Resolve(_ => true);
-            Assert.Equal(host, confirmed["0"]);
-            Assert.Equal("sample", confirmed["1"]);
-            Assert.Equal("sample", confirmed["2"]);
-            Assert.Equal(host, confirmed["3"]);
+            Assert.Contains("group $Default, partitions 0, 2)", prompt);
+            var confirmed = Resolve(_ => DialogResult.Yes);
+            Assert.Equal("sample", confirmed["0"].Namespace);
+            Assert.Equal(host, confirmed["1"].Namespace);
+            Assert.Equal("sample", confirmed["2"].Namespace);
+            Assert.Equal(host, confirmed["3"].Namespace);
+            var declined = Resolve(_ => DialogResult.No);
+            Assert.All(declined.Values, reader => Assert.Equal(host, reader.Namespace));
+            Assert.Equal(Azure.Messaging.EventHubs.Consumer.EventPosition.Earliest, declined["2"].OpenFrameworkReader().StartingPosition);
             var exact = PartitionListenerControl.ResolveCheckpointNamespaces(host, "sample", "hub", "$Default",
-                new[] { "0", "3" }, _ => throw new InvalidOperationException(), status.Add);
-            Assert.Equal(host, exact["0"]);
-            Assert.Equal(host, exact["3"]);
-            var iot = PartitionListenerControl.ResolveCheckpointNamespaces(host, null, "hub", "$Default",
-                new[] { "1" }, _ => throw new InvalidOperationException(), status.Add);
-            Assert.Equal(host, iot["1"]);
+                new[] { "1", "3" }, _ => throw new InvalidOperationException(), status.Add);
+            Assert.All(exact.Values, reader => Assert.Equal(host, reader.Namespace));
+            var explicitStartOrIoT = PartitionListenerControl.ResolveCheckpointNamespaces(host, null, "hub", "$Default",
+                new[] { "0", "2" }, _ => throw new InvalidOperationException(), status.Add);
+            Assert.All(explicitStartOrIoT.Values, reader => Assert.Equal(host, reader.Namespace));
             Assert.Empty(status);
+            Assert.Equal(before, File.ReadAllBytes(FilePath));
         }
 
         [Fact]
@@ -266,7 +267,7 @@ namespace ServiceBusExplorer.Tests.Helpers
             // The pilot uses the full host for new entries. The old short key may refer to a different cloud.
             File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[]
             {
-                Item("sample", ("0", 99, "990"), ("1", 4, "40")), Item(host, ("0", 2, "20"))
+                Item("sample", ("0", 1, "10"), ("1", 4, "40")), Item(host, ("0", 2, "20"))
             }));
             EventProcessorCheckpointHelper.ReadCheckpoints();
             var ns = Select(host, "sample", "0");
@@ -284,7 +285,7 @@ namespace ServiceBusExplorer.Tests.Helpers
             EventProcessorCheckpointHelper.WriteCheckpoints();
             EventProcessorCheckpointHelper.ReadCheckpoints();
             Assert.Equal("30", EventProcessorCheckpointHelper.GetLease(host, "hub", "$Default", "0").Offset);
-            Assert.Equal("990", EventProcessorCheckpointHelper.GetLease("sample", "hub", "$Default", "0").Offset);
+            Assert.Equal("10", EventProcessorCheckpointHelper.GetLease("sample", "hub", "$Default", "0").Offset);
         }
 
         [Theory]
@@ -320,7 +321,7 @@ namespace ServiceBusExplorer.Tests.Helpers
             Assert.Equal("pending", Local("0").Offset);
             Assert.Throws<IOException>(EventProcessorCheckpointHelper.WriteCheckpoints);
             External("external", "40");
-            Assert.Throws<IOException>(() => Advance("50"));
+            Assert.ThrowsAny<IOException>(() => Advance("50"));
             Assert.Equal("40", Disk("1"));
             Assert.Equal("30", Local("1").Offset);
             Assert.Equal("pending", Local("0").Offset);
@@ -512,7 +513,7 @@ namespace ServiceBusExplorer.Tests.Helpers
                 new[] { Item(host, ("0", 1, offset), ("1", 2, "20")) }));
             Lease Get(string id) => EventProcessorCheckpointHelper.GetLease(host, "hub", "$Default", id);
             var status = new List<string>();
-            IReadOnlyDictionary<string, string> Start(bool enabled) =>
+            IReadOnlyDictionary<string, EventProcessorCheckpointHelper.ReaderCheckpoint> Start(bool enabled) =>
                 PartitionListenerControl.ResolveCheckpointNamespaces(host, "sample", "hub", "$Default",
                     new[] { "0", "1" }, _ => throw new InvalidOperationException(), status.Add, enabled);
             Save("10");
@@ -573,8 +574,8 @@ namespace ServiceBusExplorer.Tests.Helpers
             var before = File.ReadAllBytes(FilePath);
             var prompts = new List<string>();
             var messages = new List<string>();
-            IReadOnlyDictionary<string, string> Resolve(bool accept) =>
-                listener.ResolveListenerCheckpoints(question => { prompts.Add(question); return accept; },
+            IReadOnlyDictionary<string, EventProcessorCheckpointHelper.ReaderCheckpoint> Resolve(bool accept) =>
+                listener.ResolveListenerCheckpoints(question => { prompts.Add(question); return accept ? DialogResult.Yes : DialogResult.Cancel; },
                     messages.Add, refreshFromFile: true);
 
             if (!iotHub)
@@ -585,14 +586,14 @@ namespace ServiceBusExplorer.Tests.Helpers
                 prompts.Clear();
             }
             var keys = Resolve(true);
-            Assert.Equal(OfflineMetadata.Host, keys["0"]); // Exact host wins even over a newer short key.
-            Assert.Equal(iotHub ? OfflineMetadata.Host : "sample", keys["1"]);
+            Assert.Equal(iotHub ? OfflineMetadata.Host : "sample", keys["0"].Namespace);
+            Assert.Equal(iotHub ? OfflineMetadata.Host : "sample", keys["1"].Namespace);
             if (iotHub) Assert.Empty(prompts);
             else
             {
                 var question = Assert.Single(prompts);
                 Assert.Contains(OfflineMetadata.Host + "/hub", question);
-                Assert.Contains("partitions 1)", question);
+                Assert.Contains("partitions 0, 1)", question);
             }
             Assert.Empty(messages);
             Assert.Equal(before, File.ReadAllBytes(FilePath));
@@ -1154,11 +1155,11 @@ namespace ServiceBusExplorer.Tests.Helpers
             File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[] { legacy, Item(fullHost, ("0", 11, "11")) }));
             var before = File.ReadAllBytes(FilePath);
 
-            var error = Assert.Throws<IOException>(() =>
+            var error = Assert.ThrowsAny<IOException>(() =>
                 EventProcessorCheckpointHelper.WriteCheckpoint("sample", "hub", "$Default",
                     new Lease { PartitionId = "0", Offset = "12", SequenceNumber = 12 }, fullHost));
 
-            Assert.Contains("full-host checkpoint", error.Message);
+            Assert.Contains("checkpoint changed", error.Message);
             Assert.Equal(before, File.ReadAllBytes(FilePath));
             Assert.Equal("10", EventProcessorCheckpointHelper.GetLease("sample", "hub", "$Default", "0").Offset);
         }
@@ -1174,6 +1175,121 @@ namespace ServiceBusExplorer.Tests.Helpers
                     return System.Text.Encoding.UTF8.GetBytes("reconciled");
                 }));
             Assert.Equal("late", File.ReadAllText(FilePath));
+        }
+
+        [Fact]
+        public async System.Threading.Tasks.Task FrameworkResumeUsesPilotCheckpointAndKeepsLegacyAndOtherCloudUnchanged()
+        {
+            const string host = "synthetic.servicebus.windows.net";
+            const string other = "synthetic.servicebus.usgovcloudapi.net";
+            const string group = "$Default";
+            File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[]
+            {
+                Item("synthetic", ("0", 10, "100"), ("1", 11, "110")),
+                Item(host, ("0", 12, "120")),
+                Item(other, ("0", 99, "990"), ("2", 90, "900"))
+            }));
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+
+            var key = EventProcessorCheckpointHelper.SelectCheckpointNamespace(host, "synthetic", "hub", group, "0");
+            Assert.Equal(host, key);
+            var lease = EventProcessorCheckpointHelper.GetLease(key, "hub", group, "0");
+            Assert.Equal(Azure.Messaging.EventHubs.Consumer.EventPosition.FromOffset("120", false),
+                EventHubCheckpointIdentity.ResumeAfter(lease));
+            Assert.Equal("synthetic",
+                EventProcessorCheckpointHelper.SelectCheckpointNamespace(host, "synthetic", "hub", group, "1"));
+            Assert.Equal(host,
+                EventProcessorCheckpointHelper.SelectCheckpointNamespace(host, null, "hub", group, "1"));
+            Assert.Equal(host,
+                EventProcessorCheckpointHelper.SelectCheckpointNamespace(host, "synthetic", "hub", group, "2"));
+            Assert.Equal(host,
+                EventProcessorCheckpointHelper.SelectCheckpointNamespace(host, "synthetic", "hub", "other-group", "1"));
+
+            await EventProcessorCheckpointHelper.CheckpointAsync(key, "hub", group,
+                new Lease { PartitionId = "0", SequenceNumber = 13 }, "130");
+            EventProcessorCheckpointHelper.WriteCheckpoints();
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+
+            Assert.Equal("130", EventProcessorCheckpointHelper.GetLease(host, "hub", group, "0").Offset);
+            Assert.Equal("100", EventProcessorCheckpointHelper.GetLease("synthetic", "hub", group, "0").Offset);
+            Assert.Equal("110", EventProcessorCheckpointHelper.GetLease("synthetic", "hub", group, "1").Offset);
+            Assert.Equal("990", EventProcessorCheckpointHelper.GetLease(other, "hub", group, "0").Offset);
+        }
+
+        [Theory]
+        [InlineData(100, 5000, "synthetic")]
+        [InlineData(5000, 100, "synthetic.servicebus.windows.net")]
+        [InlineData(5000, 5000, "synthetic.servicebus.windows.net")]
+        public void FrameworkResumeConsidersNewerShortNameCheckpointForConfirmation(long hostSequence, long legacySequence, string expected)
+        {
+            const string host = "synthetic.servicebus.windows.net";
+            File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[]
+            {
+                Item(host, ("0", hostSequence, "100")),
+                Item("synthetic", ("0", legacySequence, "5000"))
+            }));
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+
+            Assert.Equal(expected, EventProcessorCheckpointHelper.SelectCheckpointNamespace(host, "synthetic", "hub", "$Default", "0"));
+            Assert.Equal(host, EventProcessorCheckpointHelper.SelectCheckpointNamespace(host, null, "hub", "$Default", "0"));
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task NewerLegacyFrameworkAdvanceRequiresUnchangedCounterpartAtFinalWrite(bool externalChange)
+        {
+            const string host = "sample.servicebus.windows.net";
+            void External(long seq) => File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[]
+            {
+                Item(host, ("0", seq, seq.ToString()), ("1", 20, "20")),
+                Item("sample", ("0", 12, "12"))
+            }));
+            External(10);
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            var reader = EventProcessorCheckpointHelper.CaptureReaderCheckpoint(host, "sample", "hub", "$Default", "0");
+            Assert.Equal("sample", reader.Candidate);
+            reader.SelectNamespace(LegacyCheckpointChoice.UseLegacy);
+            reader.ValidateSelection(refreshFromFile: true);
+            var checkpoint = reader.OpenFrameworkReader();
+            Assert.Equal(Azure.Messaging.EventHubs.Consumer.EventPosition.FromOffset("12", false), checkpoint.StartingPosition);
+            await checkpoint.CheckpointAsync(new Lease { PartitionId = "0", SequenceNumber = 13, Offset = "13" });
+            if (externalChange)
+            {
+                External(14); // Change after successful batch staging, before durable close.
+                var before = File.ReadAllBytes(FilePath);
+                Assert.ThrowsAny<IOException>(EventProcessorCheckpointHelper.WriteCheckpoints);
+                Assert.Equal(before, File.ReadAllBytes(FilePath));
+                Assert.ThrowsAny<IOException>(EventProcessorCheckpointHelper.ReadCheckpoints); // discard stale reader edit, require restart
+                Assert.Equal(before, File.ReadAllBytes(FilePath));
+                EventProcessorCheckpointHelper.ReadCheckpoints();
+                Assert.Equal("14", EventProcessorCheckpointHelper.GetLease(host, "hub", "$Default", "0").Offset);
+                Assert.Equal("12", EventProcessorCheckpointHelper.GetLease("sample", "hub", "$Default", "0").Offset);
+                return;
+            }
+
+            EventProcessorCheckpointHelper.WriteCheckpoints();
+            EventProcessorCheckpointHelper.ReadCheckpoints();
+            Assert.Equal("10", EventProcessorCheckpointHelper.GetLease(host, "hub", "$Default", "0").Offset);
+            Assert.Equal("13", EventProcessorCheckpointHelper.GetLease("sample", "hub", "$Default", "0").Offset);
+        }
+
+        [Fact]
+        public void FrameworkConfirmationCannotAuthorizeAChangedCheckpoint()
+        {
+            const string host = "sample.servicebus.windows.net";
+            void External(long sequence) => File.WriteAllText(FilePath, JsonConvert.SerializeObject(new[]
+            {
+                Item(host, ("0", sequence, sequence.ToString())), Item("sample", ("0", 12, "12"))
+            }));
+            External(10);
+            var reports = new List<string>();
+            var selection = PartitionListenerControl.ResolveCheckpointNamespaces(host, "sample", "hub", "$Default",
+                new[] { "0" }, _ => { External(14); return DialogResult.Yes; }, reports.Add, refreshFromFile: true);
+            Assert.Null(selection);
+            Assert.Contains("No reader started", Assert.Single(reports));
+            Assert.Equal("14", EventProcessorCheckpointHelper.GetLease(host, "hub", "$Default", "0").Offset);
+            Assert.Equal("12", EventProcessorCheckpointHelper.GetLease("sample", "hub", "$Default", "0").Offset);
         }
 
         private static EventProcessorCheckpointInfo Item(string identity, params (string partition, long sequence, string offset)[] leases) =>
