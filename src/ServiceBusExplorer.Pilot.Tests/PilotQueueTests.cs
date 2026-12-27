@@ -18,7 +18,7 @@ using Xunit;
 
 namespace ServiceBusExplorer.Pilot.Tests;
 
-public sealed class PilotQueueTests
+public sealed partial class PilotQueueTests
 {
     private const string NamespaceSas =
         "Endpoint=sb://pilot.servicebus.windows.net/;SharedAccessKeyName=offline;SharedAccessKey=b2ZmbGluZQ==";
