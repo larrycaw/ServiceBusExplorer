@@ -408,11 +408,13 @@ public sealed partial class PilotQueueTests
             discovery.TrySetResult(Array.Empty<string>());
             try
             {
+                // Let the connection switch finish before closing the forms on cancellation.
                 await switching.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
             }
             finally
             {
                 child.Close();
+                // Wait for the form to close even if the test was cancelled.
                 await CloseAsync(main, CancellationToken.None);
             }
         }
@@ -1844,10 +1846,12 @@ public sealed partial class PilotQueueTests
             discovery.TrySetResult(Array.Empty<string>());
             try
             {
+                // Let the connection switch finish before closing the form on cancellation.
                 await switching.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
             }
             finally
             {
+                // Wait for the form to close even if the test was cancelled.
                 await CloseAsync(main, CancellationToken.None);
             }
         }
@@ -1935,6 +1939,7 @@ public sealed partial class PilotQueueTests
             finally
             {
                 cleaningUp.SetResult();
+                // Keep cleanup blocked until the test releases it after cancellation.
                 await releaseCleanup.Task.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None);
             }
         }, operation.Token);

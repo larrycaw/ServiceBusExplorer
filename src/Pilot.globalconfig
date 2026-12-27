@@ -1,0 +1,4 @@
+is_global = true
+
+# Forward caller cancellation to operations that accept it.
+dotnet_diagnostic.CA2016.severity = error
