@@ -69,6 +69,42 @@ public sealed partial class PilotQueueTests
     });
 
     [Fact]
+    public Task SubscriptionPeekSaveUsesTheOpenDeliveryAfterTopicSelectionChanges() => OnDesktopThread(async () =>
+    {
+        using var main = new MainForm(null);
+        var broker = new Broker();
+        main.Show();
+        await ConnectAsync(main, broker, new SubscriptionCatalog());
+        var tree = Find<TreeView>(main, "serviceBusTreeView");
+        tree.SelectedNode = ExpandTopic(tree, "refunds").Nodes["shared"];
+        var menu = tree.SelectedNode.ContextMenuStrip;
+        menu.Show(tree, tree.SelectedNode.Bounds.Location);
+        menu.Items[0].PerformClick();
+        var viewer = Assert.IsType<MessageForm>(Assert.Single(main.OwnedForms));
+        tree.SelectedNode = ExpandTopic(tree, "orders").Nodes["shared"];
+
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(directory.FullName, "subscription.json");
+            viewer.ChooseExportFile = batch => batch ? default : (path, false, false);
+            Find<Button>(viewer, "btnSave").PerformClick();
+            var saved = JsonSerializerHelper.Deserialize<BrokeredMessageTemplate>(File.ReadAllText(path));
+            Assert.Equal(broker.Receiver.Message.MessageId, saved.MessageId);
+            Assert.Equal(broker.Receiver.Message.Body.ToString(), saved.Message);
+        }
+        finally { directory.Delete(recursive: true); }
+
+        Assert.Equal(("refunds", "shared"), Assert.Single(broker.Subscriptions));
+        Assert.Equal(1, broker.LinksOpened);
+        Assert.Equal(1, broker.Receiver.Peeks);
+        Assert.Equal(0, broker.Receiver.Completions);
+        Assert.Null(broker.Sent);
+        viewer.Close();
+        await CloseAsync(main);
+    });
+
+    [Fact]
     public Task ListenerSaveTracksVisibleDeliveriesAcrossRightClickSortFilterAndClear() => OnDesktopThread(async () =>
     {
         using var main = new MainForm(null);

@@ -148,8 +148,28 @@ public sealed class MessageExportTests : IDisposable
         Assert.Single(directory.GetFiles());
     }
 
+    [Fact]
+    public void PublicationFailureLeavesTheDestinationDirectoryAndNoTemporaryFile()
+    {
+        // A valid file name with an occupied destination lets serialization finish but prevents the move.
+        Directory.CreateDirectory(JsonFile);
+        var error = Record.Exception(() => PilotMessageExport.Write(JsonFile, [Text("ready")], overwrite: true));
+        Assert.True(error is IOException or UnauthorizedAccessException);
+        Assert.True(Directory.Exists(JsonFile));
+        Assert.Empty(directory.GetFiles());
+    }
+
     [Theory]
     [InlineData("CON.json")]
+    [InlineData("aUx.json")]
+    [InlineData("NUL  .part.json")]
+    [InlineData("PrN.json")]
+    [InlineData("cOnIn$.json")]
+    [InlineData("CONOUT$.log.json")]
+    [InlineData("COM1.json")]
+    [InlineData("lPt9.json")]
+    [InlineData("CoM².part.json")]
+    [InlineData("LPT³  .json")]
     [InlineData("message:stream.json")]
     [InlineData("message.exe")]
     public void UnsafeFileNamesAreRejectedBeforeWriting(string name)
@@ -157,6 +177,17 @@ public sealed class MessageExportTests : IDisposable
         var path = Path.Combine(directory.FullName, name);
         Assert.ThrowsAny<ArgumentException>(() => PilotMessageExport.Write(path, [Text("message")], false));
         Assert.Empty(directory.GetFiles());
+    }
+
+    [Theory]
+    [InlineData("context.json")]
+    [InlineData("COM10.json")]
+    [InlineData("LPT1x.part.json")]
+    public void DeviceNamePrefixesAreAllowedOnOrdinaryFiles(string name)
+    {
+        var path = Path.Combine(directory.FullName, name);
+        PilotMessageExport.Write(path, [Text("ok")], overwrite: false);
+        Assert.Equal("ok", JsonSerializerHelper.Deserialize<BrokeredMessageTemplate>(File.ReadAllText(path)).Message);
     }
 
     private static DesktopMessage Text(string text) => new(new ServiceBusMessage(text));

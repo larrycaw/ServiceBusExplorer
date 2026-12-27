@@ -4,7 +4,6 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
-using System.Text.RegularExpressions;
 using Azure.Core.Amqp;
 using Newtonsoft.Json;
 using ServiceBusExplorer.Utilities.Helpers;
@@ -14,6 +13,10 @@ namespace ServiceBusExplorer.Helpers
     internal static class PilotMessageExport
     {
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
+        private static readonly HashSet<string> ReservedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"
+        };
 
         internal static void Write(string path, IReadOnlyList<DesktopMessage> messages, bool overwrite, bool bodyOnly = false)
         {
@@ -21,7 +24,16 @@ namespace ServiceBusExplorer.Helpers
             if (bodyOnly && messages.Count != 1)
                 throw new NotSupportedException("Save one message at a time to export its binary body.");
 
-            var extension = bodyOnly ? ".bin" : ".json";
+            var destination = ValidatePath(path, bodyOnly ? ".bin" : ".json");
+            WriteAtomically(destination, overwrite, output =>
+            {
+                if (bodyOnly) WriteBody(output, messages[0]);
+                else WriteTemplates(output, messages);
+            });
+        }
+
+        private static string ValidatePath(string path, string extension)
+        {
             path = Path.GetFullPath(path);
             var name = Path.GetFileName(path);
             if (string.IsNullOrWhiteSpace(Path.GetFileNameWithoutExtension(name)) ||
@@ -29,20 +41,29 @@ namespace ServiceBusExplorer.Helpers
                 name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
                 path.AsSpan(Path.GetPathRoot(path).Length).Contains(':') ||
                 path.StartsWith(@"\\.\", StringComparison.Ordinal) || path.StartsWith(@"\\?\", StringComparison.Ordinal) ||
-                Regex.IsMatch(name, @"^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[0-9¹²³]|LPT[0-9¹²³]) *\.",
-                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                IsReservedName(name))
                 throw new ArgumentException($"Choose a valid {extension} file name.");
+            return path;
+        }
 
+        private static bool IsReservedName(string name)
+        {
+            // Windows recognizes device names before the first dot, even with intervening spaces.
+            var stem = name.Split('.', 2)[0].TrimEnd(' ');
+            if (ReservedNames.Contains(stem)) return true;
+            return stem.Length == 4 && "0123456789¹²³".Contains(stem[3]) &&
+                (stem.StartsWith("COM", StringComparison.OrdinalIgnoreCase) ||
+                 stem.StartsWith("LPT", StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static void WriteAtomically(string path, bool overwrite, Action<Stream> write)
+        {
             var temporary = Path.Combine(Path.GetDirectoryName(path), Path.GetRandomFileName());
             // Only clean up a file that we created. Never truncate the destination on a failed batch.
             var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             try
             {
-                using (output)
-                {
-                    if (bodyOnly) WriteBody(output, messages[0]);
-                    else WriteTemplates(output, messages);
-                }
+                using (output) write(output);
                 if (overwrite && File.Exists(path)) File.Replace(temporary, path, null);
                 else File.Move(temporary, path);
             }
