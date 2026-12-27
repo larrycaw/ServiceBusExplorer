@@ -11,6 +11,7 @@ using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
 using System.Threading.Tasks;
+using ServiceBusExplorer.UIHelpers;
 using ServiceBusExplorer.UIHelpers.Theming;
 
 namespace ServiceBusExplorer.Controls
@@ -104,9 +105,9 @@ namespace ServiceBusExplorer.Controls
             {
                 Text = "Refresh",
                 Location = new Point(4, 6),
-                Size = new Size(75, 24),
-                FlatStyle = FlatStyle.System
+                Size = new Size(75, 24)
             };
+            HouseStyle.Apply(refreshButton);
             refreshButton.Click += async (s, e) => await RequestRefreshAsync();
 
             autoRefreshCheckBox = new CheckBox
@@ -120,6 +121,7 @@ namespace ServiceBusExplorer.Controls
             intervalComboBox = new ComboBox
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
+                FlatStyle = FlatStyle.Flat,
                 Location = new Point(190, 6),
                 Size = new Size(90, 24),
                 Enabled = false
