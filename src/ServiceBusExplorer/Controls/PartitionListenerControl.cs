@@ -849,37 +849,59 @@ namespace ServiceBusExplorer.Controls
 
         internal Func<bool> SaveCheckpointsToFile { private get; set; }
 
-        internal IReadOnlyDictionary<string, string> ResolveListenerCheckpoints(
-            Func<string, bool> confirm, Action<string> report, bool refreshFromFile = false) =>
-            ResolveCheckpointNamespaces(checkpointHost, legacyCheckpointNamespace, eventHubPath, consumerGroupName,
-                partitionRuntumeInformationList.Select(p => p.Id), confirm, report, refreshFromFile);
+        internal IReadOnlyDictionary<string, EventProcessorCheckpointHelper.ReaderCheckpoint> ResolveListenerCheckpoints(
+            Func<string, DialogResult> confirm, Action<string> report, bool refreshFromFile = false) =>
+            ResolveCheckpointNamespaces(checkpointHost, pickerStartingDateTimeUtc.Checked ? null : legacyCheckpointNamespace,
+                eventHubPath, consumerGroupName, partitionRuntumeInformationList.Select(p => p.Id),
+                confirm, report, refreshFromFile);
 
-        // Decide for every partition before starting any reader. Keep the confirmed keys
-        // for saves too, including when a start time overrides the saved position.
-        internal static IReadOnlyDictionary<string, string> ResolveCheckpointNamespaces(
+        // Decide for every partition before starting any reader. Capture the candidate and
+        // both aliases atomically and retain that choice for writes as well as reads.
+        internal static IReadOnlyDictionary<string, EventProcessorCheckpointHelper.ReaderCheckpoint> ResolveCheckpointNamespaces(
             string host, string legacy, string hub, string group, IEnumerable<string> partitions,
-            Func<string, bool> confirm, Action<string> report, bool refreshFromFile = false)
+            Func<string, DialogResult> confirm, Action<string> report, bool refreshFromFile = false)
         {
-            if (refreshFromFile)
+            try
             {
-                try { EventProcessorCheckpointHelper.ReadCheckpoints(); }
-                catch (Exception)
+                if (refreshFromFile) EventProcessorCheckpointHelper.ReadCheckpoints();
+                var readers = EventProcessorCheckpointHelper.CaptureReaderCheckpoints(host, legacy, hub, group, partitions);
+                var ambiguous = readers.Where(pair => pair.Value.Candidate != host).Select(pair => pair.Key).ToArray();
+                var choice = LegacyCheckpointChoice.UseExactHost;
+                if (ambiguous.Length != 0)
                 {
-                    report("No reader started. Check checkpoint file access and reconcile changes from other sessions before starting again.");
-                    return null;
+                    var question = $"Use legacy checkpoints stored as '{legacy}' for {host}/{hub} " +
+                        $"(group {group}, partitions {string.Join(", ", ambiguous)})? " +
+                        "The short name does not identify the cloud. Choose Yes only if these checkpoints belong to this namespace. " +
+                        "No ignores them and uses the exact host checkpoint, or starts at the earliest event if none exists.";
+                    switch (confirm?.Invoke(question))
+                    {
+                        case DialogResult.Yes: choice = LegacyCheckpointChoice.UseLegacy; break;
+                        case DialogResult.No: break;
+                        default:
+                            report("Legacy checkpoints were not confirmed. No reader started and no checkpoint changed.");
+                            return null;
+                    }
                 }
+                // The modal dialog may have outlived its snapshot. Re-read once, then
+                // validate every selection before allowing any reader to start.
+                if (refreshFromFile && ambiguous.Length != 0) EventProcessorCheckpointHelper.ReadCheckpoints();
+                foreach (var reader in readers.Values)
+                {
+                    reader.SelectNamespace(choice);
+                    reader.ValidateSelection(refreshFromFile: false);
+                }
+                return readers;
             }
-            var keys = partitions.ToDictionary(id => id, id =>
-                EventProcessorCheckpointHelper.GetCheckpointNamespace(host, legacy, hub, group, id));
-            var ambiguous = keys.Where(pair => pair.Value != host).Select(pair => pair.Key).ToArray();
-            if (ambiguous.Length == 0) return keys;
-
-            var question = $"Use legacy checkpoints stored as '{legacy}' for {host}/{hub} " +
-                $"(group {group}, partitions {string.Join(", ", ambiguous)})? " +
-                "The short name does not identify the cloud. Confirm only if these checkpoints belong to this namespace.";
-            if (confirm?.Invoke(question) == true) return keys;
-            report("Legacy checkpoints were not confirmed. No reader started and no checkpoint changed.");
-            return null;
+            catch (AmbiguousCheckpointException error)
+            {
+                report("No reader started. " + error.Message);
+                return null;
+            }
+            catch (Exception)
+            {
+                report("No reader started. Check checkpoint file access and reconcile changes from other sessions before starting again.");
+                return null;
+            }
         }
 
         // ReSharper disable once FunctionComplexityOverflow
@@ -893,13 +915,12 @@ namespace ServiceBusExplorer.Controls
             }
             if (string.Compare(btnStart.Text, Start, StringComparison.OrdinalIgnoreCase) == 0)
             {
-                var eventHub = eventHubPath;
-                IReadOnlyDictionary<string, string> checkpointNamespaces;
+                IReadOnlyDictionary<string, EventProcessorCheckpointHelper.ReaderCheckpoint> checkpointNamespaces;
                 try
                 {
                     checkpointNamespaces = ResolveListenerCheckpoints(
-                        question => MessageBox.Show(this, question, "Confirm legacy checkpoints", MessageBoxButtons.YesNo,
-                            MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes,
+                        question => MessageBox.Show(this, question, "Confirm legacy checkpoints", MessageBoxButtons.YesNoCancel,
+                            MessageBoxIcon.Question, MessageBoxDefaultButton.Button3),
                         message => writeToLog(message), SaveCheckpointsToFile?.Invoke() == true);
                 }
                 catch (Exception ex) { HandleException(ex); return; }
@@ -939,13 +960,13 @@ namespace ServiceBusExplorer.Controls
                     var startDateTimeEnabled = pickerStartingDateTimeUtc.Checked;
                     var startDateTimeValue = DateTime.SpecifyKind(pickerStartingDateTimeUtc.Value, DateTimeKind.Utc);
                     var cancellationToken = cancellationTokenSource.Token;
+                    // Resolve every captured reader before starting any partition task.
+                    var checkpoints = checkpointNamespaces.ToDictionary(pair => pair.Key, pair => pair.Value.OpenFrameworkReader());
                     // Saved offsets identify the last successfully processed event, never an explicit start position.
                     foreach (var partitionRuntimeInformation in partitionRuntumeInformationList)
                     {
-                        var ns = checkpointNamespaces[partitionRuntimeInformation.Id];
                         // Keep the original checkpoint expectation even when an explicit start time overrides resume.
-                        var checkpoint = EventProcessorCheckpointHelper.OpenReaderCheckpoint(ns, eventHub,
-                            consumerGroupName, partitionRuntimeInformation.Id, checkpointHost);
+                        var checkpoint = checkpoints[partitionRuntimeInformation.Id];
                         var startingPosition = startDateTimeEnabled
                             ? ModernEventPosition.FromEnqueuedTime(new DateTimeOffset(startDateTimeValue))
                             : checkpoint.StartingPosition;

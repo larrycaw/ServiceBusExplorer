@@ -18,7 +18,7 @@ namespace ServiceBusExplorer.Helpers
         // position as the Framework listener. An idle partition completes the read after 5s.
         public static async Task<int> ReadAsync(string connectionString, string hub, string group, string partitionId,
             int maxCount, Func<EventData, Task> process, CancellationToken cancellationToken = default,
-            Func<string, Task<bool>> confirmShortNamespace = null)
+            Func<string, Task<LegacyCheckpointChoice>> confirmShortNamespace = null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(group);
             ArgumentException.ThrowIfNullOrWhiteSpace(partitionId);
@@ -39,7 +39,7 @@ namespace ServiceBusExplorer.Helpers
         // retains ownership. Older Framework checkpoints used the first DNS label.
         public static async Task<int> ReadAsync(EventHubConsumerClient consumer, string partitionId, int maxCount,
             Func<EventData, Task> process, CancellationToken cancellationToken = default,
-            Func<string, Task<bool>> confirmShortNamespace = null)
+            Func<string, Task<LegacyCheckpointChoice>> confirmShortNamespace = null)
         {
             ArgumentNullException.ThrowIfNull(consumer);
             ArgumentException.ThrowIfNullOrWhiteSpace(partitionId);
@@ -56,9 +56,11 @@ namespace ServiceBusExplorer.Helpers
                 AccessCheckpointFile(EventProcessorCheckpointHelper.ReadCheckpoints);
                 var hub = consumer.EventHubName;
                 var group = consumer.ConsumerGroup;
-                var selected = EventProcessorCheckpointHelper.GetCheckpointNamespace(host, host.Split('.')[0], hub, group, partitionId);
-                var ns = await ConfirmNamespaceAsync(host, selected, confirmShortNamespace, cancellationToken);
-                var lease = EventProcessorCheckpointHelper.GetLease(ns, hub, group, partitionId);
+                var reader = EventProcessorCheckpointHelper.CaptureReaderCheckpoint(host, host.Split('.')[0], hub, group, partitionId);
+                var ns = await ConfirmNamespaceAsync(host, reader.Candidate, confirmShortNamespace, cancellationToken);
+                reader.SelectNamespace(ns == host ? LegacyCheckpointChoice.UseExactHost : LegacyCheckpointChoice.UseLegacy);
+                AccessCheckpointFile(() => reader.ValidateSelection(refreshFromFile: true));
+                var lease = reader.Position();
                 lease.ValidatePartition(partitionId);
                 var position = EventHubCheckpointIdentity.ResumeAfter(lease);
                 var options = new ReadEventOptions { MaximumWaitTime = TimeSpan.FromSeconds(5) };
@@ -66,7 +68,7 @@ namespace ServiceBusExplorer.Helpers
                 return await ProcessEventsAsync(events, maxCount, process, data =>
                 {
                     var next = lease.WithPosition(partitionId, data.OffsetString, data.SequenceNumber);
-                    AccessCheckpointFile(() => EventProcessorCheckpointHelper.WriteCheckpoint(ns, hub, group, next, host));
+                    AccessCheckpointFile(() => reader.Persist(next));
                     lease = next;
                 }, cancellationToken);
             }
@@ -103,7 +105,7 @@ namespace ServiceBusExplorer.Helpers
         }
 
         internal static async Task<string> ConfirmNamespaceAsync(string host, string selected,
-            Func<string, Task<bool>> confirmShortNamespace, CancellationToken cancellationToken = default)
+            Func<string, Task<LegacyCheckpointChoice>> confirmShortNamespace, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (selected == host) return host;
@@ -111,9 +113,9 @@ namespace ServiceBusExplorer.Helpers
                 throw new CheckpointConfirmationException("A legacy checkpoint requires explicit namespace confirmation.");
             var confirmed = await confirmShortNamespace(selected);
             cancellationToken.ThrowIfCancellationRequested();
-            if (!confirmed)
-                throw new CheckpointConfirmationException("Legacy checkpoint confirmation was declined. No event was read.");
-            return selected;
+            if (confirmed == LegacyCheckpointChoice.Cancel)
+                throw new CheckpointConfirmationException("Legacy checkpoint selection was canceled. No event was read.");
+            return confirmed == LegacyCheckpointChoice.UseLegacy ? selected : host;
         }
     }
 }

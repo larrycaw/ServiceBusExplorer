@@ -16,6 +16,35 @@ namespace ServiceBusExplorer.Tests.Helpers
     {
         private static readonly XNamespace ImportSchema = "http://schemas.microsoft.com/servicebusexplorer";
 
+        [Theory]
+        [InlineData("TopicPath", "sample", true)]
+        [InlineData("TopicPath", "other", false)]
+        [InlineData("TopicPath", "Sample", true)]
+        [InlineData("EventHubPath", "sample", true)]
+        [InlineData("EventHubPath", "other", false)]
+        [InlineData("EventHubPath", "Sample", true)]
+        public void ChildParentPathValidationMatchesWithoutIgnoringOtherDifferences(string fieldName, string fieldValue, bool expected)
+        {
+            var field = ImportSchema + fieldName;
+            var path = new XElement(field, fieldValue);
+
+            ImportExportHelper.IsMatchingChildParentPath(path, field, "sample").Should().Be(expected);
+        }
+
+        [Theory]
+        [InlineData("Topic", "Subscription")]
+        [InlineData("EventHub", "ConsumerGroup")]
+        public void NestedPathErrorIdentifiesTheEnclosingEntityAndChild(string parentType, string childType)
+        {
+            var pathField = ImportSchema + "Path";
+            var parent = new XElement(ImportSchema + parentType, new XElement(pathField, "sample-parent"));
+            var child = new XElement(ImportSchema + childType, new XElement(ImportSchema + "Name", "sample-child"));
+
+            ImportExportHelper.DescribeNestedPathError(parent, child, pathField).Should().Be(
+                $"Invalid nested entity parent paths: {parentType} path 'sample-parent', " +
+                $"{childType} name 'sample-child'. No entities were changed.");
+        }
+
         [Fact]
         public void ImportMatchingConsumerGroupCreatesItUnderTheEnclosingHubAndKeepsMetadata()
         {
@@ -47,7 +76,7 @@ namespace ServiceBusExplorer.Tests.Helpers
             foreach (var entity in new[] { "Subscription", "ConsumerGroup" })
                 foreach (var location in new[] { "parent", "child" })
                     foreach (var shape in new[] { "missing", "duplicate", "different-xml-namespace", "non-text" })
-                        yield return [entity, location, shape];
+                        yield return new object[] { entity, location, shape };
         }
 
         [Theory]

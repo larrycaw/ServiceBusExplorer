@@ -26,7 +26,6 @@ using SubscriptionDescription = ServiceBusExplorer.Helpers.SubscriptionInfo;
 #endregion
 
 #region Using Directives
-using Azure;
 using Azure.ResourceManager.EventGrid;
 using EventGridExplorerLibrary;
 using Microsoft.Azure.NotificationHubs;
@@ -653,7 +652,7 @@ namespace ServiceBusExplorer.Forms
         {
 #if DEBUG
             linkLabelNewVersionAvailable.Visible = true;
-            linkLabelNewVersionAvailable.Text = "Debug Version";
+            SetNewVersionText("Debug Version");
             linkLabelNewVersionAvailable.LinkArea = new LinkArea(0, 0);
             linkLabelNewVersionAvailable.TabStop = false;
             ThemeManager.SetHeaderBrandText(linkLabelNewVersionAvailable);
@@ -662,13 +661,21 @@ namespace ServiceBusExplorer.Forms
             if (!isLatest)
             {
                 linkLabelNewVersionAvailable.Visible = true;
-                linkLabelNewVersionAvailable.Text = $"New Version {releaseInfo.Version} is available";
+                SetNewVersionText($"New Version {releaseInfo.Version} is available");
             }
             else
             {
                 linkLabelNewVersionAvailable.Visible = false;
             }
 #endif
+        }
+
+        // Keeps the text next to the right edge of the window, whatever its length.
+        private void SetNewVersionText(string text)
+        {
+            var right = linkLabelNewVersionAvailable.Right;
+            linkLabelNewVersionAvailable.Text = text;
+            linkLabelNewVersionAvailable.Left = right - linkLabelNewVersionAvailable.Width;
         }
 
         private void UpdateSavedConnectionsMenu()
@@ -1155,8 +1162,6 @@ namespace ServiceBusExplorer.Forms
         {
             try
             {
-                serviceBusTreeView.SuspendDrawing();
-                serviceBusTreeView.SuspendLayout();
                 foreach (var userControl in panelMain.Controls.OfType<UserControl>())
                 {
                     userControl.Dispose();
@@ -1505,8 +1510,6 @@ namespace ServiceBusExplorer.Forms
             finally
             {
                 InvalidateTreeViewFilter();
-                serviceBusTreeView.ResumeDrawing();
-                serviceBusTreeView.ResumeLayout();
             }
         }
 
@@ -3357,11 +3360,9 @@ namespace ServiceBusExplorer.Forms
 
         public async Task RefreshSelectedEntity()
         {
+            var updating = false;
             try
             {
-                serviceBusTreeView.SuspendDrawing();
-                serviceBusTreeView.SuspendLayout();
-                serviceBusTreeView.BeginUpdate();
                 var queueListNode = FindNode(Constants.QueueEntities, rootNode);
                 var topicListNode = FindNode(Constants.TopicEntities, rootNode);
                 var eventHubListNode = FindNode(Constants.EventHubEntities, rootNode);
@@ -3409,6 +3410,9 @@ namespace ServiceBusExplorer.Forms
                         return;
                     }
 
+                    // Only batch synchronous mutations; category reloads above await network I/O.
+                    serviceBusTreeView.BeginUpdate();
+                    updating = true;
                     // Queue Node
                     var tag = serviceBusTreeView.SelectedNode.Tag as QueueDescription;
                     if (tag != null)
@@ -3732,9 +3736,7 @@ namespace ServiceBusExplorer.Forms
             }
             finally
             {
-                serviceBusTreeView.ResumeDrawing();
-                serviceBusTreeView.ResumeLayout();
-                serviceBusTreeView.EndUpdate();
+                if (updating) serviceBusTreeView.EndUpdate();
             }
         }
 

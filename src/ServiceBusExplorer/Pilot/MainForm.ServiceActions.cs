@@ -52,7 +52,7 @@ namespace ServiceBusExplorer.Forms
 
         internal delegate Task<int> CheckpointReader(string connectionString, string hub, string group, string partitionId,
             int maxCount, Func<Azure.Messaging.EventHubs.EventData, Task> process, CancellationToken token,
-            Func<string, Task<bool>> confirmShortNamespace);
+            Func<string, Task<LegacyCheckpointChoice>> confirmShortNamespace);
 
         private readonly CheckpointReader readCheckpoint = DesktopEventHubReader.ReadAsync;
 
@@ -100,15 +100,22 @@ namespace ServiceBusExplorer.Forms
                     data => PreviewCheckpointAsync(data, token), token,
                     shortName => InvokeAsync(() => MessageBox.Show(this,
                         $"Use the checkpoint stored as '{shortName}' for {target.Host}/{values[1]} " +
-                        $"(group {values[2]}, partition {values[3]})? Confirm only if it belongs to this namespace.",
-                        "Confirm legacy checkpoint", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
-                        MessageBoxDefaultButton.Button2) == DialogResult.Yes, token));
+                        $"(group {values[2]}, partition {values[3]})? The short name does not identify the cloud. " +
+                        "Choose Yes only if this checkpoint belongs to this namespace. No uses the exact host checkpoint, or starts at the earliest event.",
+                        "Confirm legacy checkpoint", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question,
+                        MessageBoxDefaultButton.Button3) switch
+                    {
+                        DialogResult.Yes => LegacyCheckpointChoice.UseLegacy,
+                        DialogResult.No => LegacyCheckpointChoice.UseExactHost,
+                        _ => LegacyCheckpointChoice.Cancel
+                    }, token));
                 return count == 0 ? "No new event at this checkpoint." : "Event Hub checkpoint advanced.";
             }
             catch (UnauthorizedAccessException)
             {
                 return "Event Hub access denied. Check that the SAS policy grants Listen for this Event Hub.";
             }
+            catch (AmbiguousCheckpointException error) { return error.Message; }
             catch (Exception ex) when (ex is System.IO.IOException || ex is Newtonsoft.Json.JsonException)
             {
                 return "Checkpoint access failed. Check file access, reconcile changes from other sessions and reopen the reader.";

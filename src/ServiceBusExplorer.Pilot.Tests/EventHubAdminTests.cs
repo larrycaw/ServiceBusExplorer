@@ -30,7 +30,7 @@ public class EventHubAdminTests
         var fixture = new Fixture(body: ActiveHub.Replace("orders", hub), expectedHub: hub, expectedSignature: signature);
         using var http = new HttpClient(fixture);
         Assert.Equal($"sample-ns.servicebus.windows.net/{hub}: 2 partitions; status Active.",
-            await PilotEventHubAdministration.InspectAsync(http, Sas, hub, default, new FixedClock()));
+            await PilotEventHubAdministration.InspectAsync(http, Sas, hub, TestContext.Current.CancellationToken, new FixedClock()));
         Assert.Equal(1, fixture.RequestCount);
     }
 
@@ -64,7 +64,7 @@ public class EventHubAdminTests
         using var http = new HttpClient(fixture);
         var connection = "Endpoint=" + Endpoint + port + "/" + Key;
         Assert.Equal("sample-ns.servicebus.windows.net/orders: 2 partitions; status Active.",
-            await PilotEventHubAdministration.InspectAsync(http, connection, "orders", default));
+            await PilotEventHubAdministration.InspectAsync(http, connection, "orders", TestContext.Current.CancellationToken));
         Assert.Equal(1, fixture.RequestCount);
     }
 
@@ -92,7 +92,7 @@ public class EventHubAdminTests
         var fixture = new Fixture();
         using var http = new HttpClient(fixture);
         Assert.Equal("Invalid Event Hub input. Enter a public namespace SAS key connection string and a single Event Hub name.",
-            await PilotEventHubAdministration.InspectAsync(http, connection, hub, default));
+            await PilotEventHubAdministration.InspectAsync(http, connection, hub, TestContext.Current.CancellationToken));
         Assert.Equal(0, fixture.RequestCount);
     }
 
@@ -104,7 +104,7 @@ public class EventHubAdminTests
     public async Task InspectionReportsOnlyStatusAndSafeGuidance(int status, string guidance)
     {
         using var http = new HttpClient(new Fixture((HttpStatusCode)status));
-        Assert.Equal($"HTTP {status}. {guidance}", await PilotEventHubAdministration.InspectAsync(http, Sas, "orders", default));
+        Assert.Equal($"HTTP {status}. {guidance}", await PilotEventHubAdministration.InspectAsync(http, Sas, "orders", TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -117,18 +117,18 @@ public class EventHubAdminTests
             : new HttpRequestException("private network error " + Sas);
         var fixture = new Fixture(failure: failure);
         using var http = new HttpClient(fixture);
-        Assert.Equal(expected, await PilotEventHubAdministration.InspectAsync(http, Sas, "orders", default));
+        Assert.Equal(expected, await PilotEventHubAdministration.InspectAsync(http, Sas, "orders", TestContext.Current.CancellationToken));
         Assert.Equal(1, fixture.RequestCount);
     }
 
     [Fact]
     public async Task InspectionPreservesCallerCancellation()
     {
-        using var stop = new CancellationTokenSource();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         var fixture = new Fixture(failure: new TaskCanceledException("private cancellation"));
         using var http = new HttpClient(fixture);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            PilotEventHubAdministration.InspectAsync(http, Sas, "orders", default));
+            PilotEventHubAdministration.InspectAsync(http, Sas, "orders", TestContext.Current.CancellationToken));
         stop.Cancel();
         var cancelled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             PilotEventHubAdministration.InspectAsync(http, Sas, "orders", stop.Token));
@@ -146,7 +146,7 @@ public class EventHubAdminTests
     {
         using var http = new HttpClient(new Fixture(body: "private response " + Sas));
         Assert.Equal("The Event Hub response was not valid XML. Check the namespace endpoint.",
-            await PilotEventHubAdministration.InspectAsync(http, Sas, "orders", default));
+            await PilotEventHubAdministration.InspectAsync(http, Sas, "orders", TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -160,7 +160,7 @@ public class EventHubAdminTests
     {
         using var http = new HttpClient(new Fixture(body: body));
         Assert.Equal("The response did not contain a valid description for the requested Event Hub. Check the namespace and hub name.",
-            await PilotEventHubAdministration.InspectAsync(http, Sas, "orders", default));
+            await PilotEventHubAdministration.InspectAsync(http, Sas, "orders", TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -171,7 +171,7 @@ public class EventHubAdminTests
     {
         using var http = new HttpClient(new Fixture(body: Entry + Description + Partitions + status + End));
         Assert.Equal("sample-ns.servicebus.windows.net/orders: 2 partitions; status unavailable.",
-            await PilotEventHubAdministration.InspectAsync(http, Sas, "orders", default));
+            await PilotEventHubAdministration.InspectAsync(http, Sas, "orders", TestContext.Current.CancellationToken));
     }
 
     private const string ActiveHub = Entry + Description + Partitions + "<Status>Active</Status>" + End;

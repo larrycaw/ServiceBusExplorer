@@ -35,6 +35,7 @@ using EventPosition = Azure.Messaging.EventHubs.Consumer.EventPosition;
 using Lease = ServiceBusExplorer.Helpers.PartitionCheckpoint;
 #endif
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 #endregion
 
@@ -69,6 +70,10 @@ namespace ServiceBusExplorer.Helpers
         private static Dictionary<(string Group, string Partition), string> lastReadLeases;
         // A group can exist on disk without any leases.
         private static HashSet<string> lastReadGroups;
+        // Framework can stage batches now and save them only on application close.
+        // A changed alias must not escape the reader's comparison at that later write.
+        private static Dictionary<(string Group, string Partition), ReaderCheckpoint> pendingReaderChecks =
+            new Dictionary<(string Group, string Partition), ReaderCheckpoint>();
         #endregion
 
         #region Public Static Methods
@@ -93,7 +98,8 @@ namespace ServiceBusExplorer.Helpers
                 throw new IOException("The checkpoint file disappeared since it was opened.");
             var loaded = ParseCheckpoints(bytes, out var changed);
             var diskGroups = new HashSet<string>(loaded.Select(GroupKey));
-            ApplyLocalChanges(loaded, out var conflicts, out var disk);
+            var stale = StalePendingKeys(CaptureLeases(loaded.ToDictionary(GroupKey)));
+            ApplyLocalChanges(loaded, out var conflicts, out var disk, stale);
             if (conflicts)
             {
                 canWriteCheckpoints = writable;
@@ -102,6 +108,12 @@ namespace ServiceBusExplorer.Helpers
             InstallSnapshot(loaded, Hash(bytes), disk, diskGroups);
             pendingSanitizedWrite = changed;
             canWriteCheckpoints = true;
+            if (stale.Count != 0)
+            {
+                foreach (var key in stale) pendingReaderChecks.Remove(key);
+                // Only superseded reader edits are discarded; unrelated pending edits survive.
+                throw new StaleCheckpointException();
+            }
         }
 
         // The dictionary key is authoritative for older files that omit the embedded ID.
@@ -140,7 +152,7 @@ namespace ServiceBusExplorer.Helpers
         private static Dictionary<(string Group, string Partition), string> CaptureLeases(
             Dictionary<string, EventProcessorCheckpointInfo> groups) =>
             groups.SelectMany(group => group.Value.Leases.Select(pair =>
-                (Key: (group.Key, pair.Key), Value: JsonConvert.SerializeObject(ValidateLease(pair.Key, pair.Value)))))
+                (Key: (group.Key, pair.Key), Value: Fingerprint(ValidateLease(pair.Key, pair.Value)))))
                 .ToDictionary(pair => pair.Key, pair => pair.Value);
 
         /// <summary>
@@ -167,7 +179,7 @@ namespace ServiceBusExplorer.Helpers
             }
         }
 
-        private static void SaveChanges(string stagedGroup, Lease staged, string fullHostGroup = null)
+        private static void SaveChanges(string stagedGroup, Lease staged, ReaderCheckpoint reader = null)
         {
             lock (persistenceGate)
             {
@@ -186,12 +198,13 @@ namespace ServiceBusExplorer.Helpers
                     if (staged == null && !CanSave()) return;
                     if (staged != null && !IsStillPending(stagedGroup, staged))
                         throw new IOException("The pending checkpoint changed before saving.");
-                    if (fullHostGroup != null && mapDictionary.TryGetValue(fullHostGroup, out var fullHost) &&
-                        fullHost.Leases.TryGetValue(staged.PartitionId, out var fullLease) && fullLease != null)
-                        throw LegacySelectionConflict();
+                    if (reader != null && !reader.MapMatches(staged))
+                        throw new StaleCheckpointException();
+                    if (pendingReaderChecks != null && pendingReaderChecks.Values.Any(check => !check.MapMatches()))
+                        throw new StaleCheckpointException();
                     // Public getters expose mutable leases. Recheck before serializing even on the unchanged-file path.
                     foreach (var item in itemList) ValidateLeases(item.Leases);
-                    WriteFileUnderLock(filePath, JsonSerializerHelper.Serialize(itemList, Formatting.Indented), stagedGroup, staged, fullHostGroup);
+                    WriteFileUnderLock(filePath, JsonSerializerHelper.Serialize(itemList, Formatting.Indented), stagedGroup, staged, reader);
                     pendingSanitizedWrite = false;
                 }
             }
@@ -205,6 +218,17 @@ namespace ServiceBusExplorer.Helpers
         // lease and undo just that change on failure, leaving other pending edits alone.
         internal static void WriteCheckpoint(string ns, string hub, string group, Lease next, string fullHost = null)
         {
+            var reader = CaptureReaderCheckpoint(fullHost ?? ns, fullHost == ns ? null : ns, hub, group, next.PartitionId);
+            if (reader.SelectNamespace(fullHost != null && fullHost != ns ? LegacyCheckpointChoice.UseLegacy : LegacyCheckpointChoice.UseExactHost) != ns)
+                throw new StaleCheckpointException();
+            WriteCheckpoint(reader, next);
+        }
+
+        private static void WriteCheckpoint(ReaderCheckpoint reader, Lease next)
+        {
+            var ns = reader.Namespace;
+            var hub = reader.Hub;
+            var group = reader.ConsumerGroup;
             lock (persistenceGate)
             {
                 var partition = next.PartitionId;
@@ -214,12 +238,17 @@ namespace ServiceBusExplorer.Helpers
                 lock (mapDictionary)
                 {
                     if (!canWriteCheckpoints) throw new IOException("Read the checkpoint file before advancing.");
+                    reader.Validate(next);
                     mapDictionary.TryGetValue(key, out var existing);
                     existing?.Leases?.TryGetValue(partition, out previous);
                     SetLease(ns, hub, group, partition, next);
                     if (existing == null) mapDictionary.TryGetValue(key, out createdGroup);
                 }
-                try { SaveChanges(key, next, fullHost == null || fullHost == ns ? null : Key(fullHost, hub, group)); }
+                try
+                {
+                    SaveChanges(key, next, reader);
+                    reader.AcceptCommitted(next);
+                }
                 catch
                 {
                     lock (mapDictionary)
@@ -245,9 +274,187 @@ namespace ServiceBusExplorer.Helpers
             lock (mapDictionary)
             {
                 return EventHubCheckpointIdentity.SelectNamespace(host, legacyName, name =>
-                    FindLease(Key(name, eventHub, consumerGroup), partitionId) != null);
+                    FindLease(Key(name, eventHub, consumerGroup), partitionId)?.SequenceNumber);
             }
         }
+
+        // Preserve the API used by the released Framework checkpoint chooser.
+        public static string SelectCheckpointNamespace(string host, string legacyName, string eventHub, string consumerGroup, string partitionId) =>
+            GetCheckpointNamespace(host, legacyName, eventHub, consumerGroup, partitionId);
+
+        public static ReaderCheckpoint CaptureReaderCheckpoint(string host, string legacyName, string hub, string group, string partitionId)
+        {
+            lock (mapDictionary)
+                return new ReaderCheckpoint(host, legacyName, hub, group, partitionId);
+        }
+
+        public static Dictionary<string, ReaderCheckpoint> CaptureReaderCheckpoints(string host, string legacyName, string hub, string group, IEnumerable<string> partitions)
+        {
+            lock (mapDictionary)
+                return partitions.ToDictionary(id => id, id => new ReaderCheckpoint(host, legacyName, hub, group, id));
+        }
+
+        // Property order is not significant, but array order and all extension fields are.
+        private static string Fingerprint(Lease lease) => lease == null ? null : NormalizeToken(JObject.FromObject(lease)).ToString(Formatting.None);
+        private static JToken NormalizeToken(JToken token)
+        {
+            if (token is JObject obj)
+                return new JObject(obj.Properties().OrderBy(property => property.Name, StringComparer.Ordinal)
+                    .Select(property => new JProperty(property.Name, NormalizeToken(property.Value))));
+            if (token is JArray array)
+                return new JArray(array.Select(NormalizeToken));
+            return token.DeepClone();
+        }
+
+        private static string DiskFingerprint(Dictionary<(string Group, string Partition), string> snapshot, string key, string partition) =>
+            key != null && snapshot != null && snapshot.TryGetValue((key, partition), out var value) ? value : null;
+
+        // Captured before asking the operator. Each reader owns its snapshot; even a reload
+        // by another reader must not authorize an older pending checkpoint.
+        public sealed class ReaderCheckpoint
+        {
+            private readonly string host, legacyName, partition;
+            private readonly string hostKey, legacyKey;
+            private string hostExpected, legacyExpected;
+            private string diskHost, diskLegacy;
+            private readonly string candidate;
+            public string Namespace { get; private set; }
+            internal string Hub { get; }
+            internal string ConsumerGroup { get; }
+            public string Candidate => candidate;
+            private string SelectedKey => Namespace == host ? hostKey : legacyKey;
+
+            internal ReaderCheckpoint(string host, string legacyName, string hub, string group, string partition)
+            {
+                this.host = host;
+                Hub = hub;
+                ConsumerGroup = group;
+                this.partition = partition;
+                hostKey = Key(host, hub, group);
+                if (!string.IsNullOrWhiteSpace(legacyName) && host != null &&
+                    host.StartsWith(legacyName + ".", StringComparison.OrdinalIgnoreCase))
+                {
+                    this.legacyName = legacyName;
+                    legacyKey = Key(legacyName, hub, group);
+                }
+                var exact = FindLease(hostKey, partition);
+                var legacy = legacyKey == null ? null : FindLease(legacyKey, partition);
+                hostExpected = Fingerprint(exact);
+                legacyExpected = Fingerprint(legacy);
+                diskHost = DiskFingerprint(lastReadLeases, hostKey, partition);
+                diskLegacy = DiskFingerprint(lastReadLeases, legacyKey, partition);
+                candidate = EventHubCheckpointIdentity.SelectNamespace(host, this.legacyName,
+                    name => name == host ? exact?.SequenceNumber : legacy?.SequenceNumber);
+            }
+
+            public string SelectNamespace(LegacyCheckpointChoice choice)
+            {
+                lock (mapDictionary)
+                {
+                    if (choice == LegacyCheckpointChoice.Cancel) return null;
+                    if (!MapMatches()) throw new StaleCheckpointException();
+                    Namespace = choice == LegacyCheckpointChoice.UseLegacy ? candidate : host;
+                    return Namespace;
+                }
+            }
+
+            // Recheck both entries, including the absence of a previously missing entry.
+            // An older exact-host entry that was present before confirmation is not a conflict.
+            internal bool MapMatches(Lease staged = null)
+            {
+                var expectedHost = staged != null && Namespace == host ? Fingerprint(staged) : hostExpected;
+                var expectedLegacy = staged != null && Namespace != host ? Fingerprint(staged) : legacyExpected;
+                return Fingerprint(FindLease(hostKey, partition)) == expectedHost &&
+                    (legacyKey == null || Fingerprint(FindLease(legacyKey, partition)) == expectedLegacy);
+            }
+
+            internal bool DiskMatches(Dictionary<(string Group, string Partition), string> disk) =>
+                DiskFingerprint(disk, hostKey, partition) == diskHost &&
+                (legacyKey == null || DiskFingerprint(disk, legacyKey, partition) == diskLegacy);
+
+            public void ValidateSelection(bool refreshFromFile)
+            {
+                if (refreshFromFile) ReadCheckpoints();
+                lock (mapDictionary)
+                {
+                    if (Namespace == null || !MapMatches() || !DiskMatches(lastReadLeases))
+                        throw new StaleCheckpointException();
+                }
+            }
+
+            internal Lease Position()
+            {
+                lock (mapDictionary)
+                {
+                    if (Namespace == null || !MapMatches()) throw new StaleCheckpointException();
+                    return FindLease(SelectedKey, partition) ?? GetDefaultLease(partition);
+                }
+            }
+
+            internal void Validate(Lease next)
+            {
+                if (Namespace == null || !MapMatches() || !DiskMatches(lastReadLeases))
+                    throw new StaleCheckpointException();
+                ValidateLease(partition, next);
+            }
+
+            private void Accept(Lease next)
+            {
+                if (Namespace == host) hostExpected = Fingerprint(next);
+                else legacyExpected = Fingerprint(next);
+            }
+
+            internal void AcceptCommitted(Lease next)
+            {
+                lock (mapDictionary)
+                {
+                    Accept(next);
+                    AcceptDisk(lastReadLeases);
+                }
+            }
+
+            internal void AcceptDisk(Dictionary<(string Group, string Partition), string> disk)
+            {
+                diskHost = DiskFingerprint(disk, hostKey, partition);
+                diskLegacy = DiskFingerprint(disk, legacyKey, partition);
+            }
+
+            internal void Persist(Lease next) => WriteCheckpoint(this, next);
+
+#if NETFRAMEWORK
+            public (EventPosition StartingPosition, Func<Lease, Task> CheckpointAsync) OpenFrameworkReader()
+            {
+                lock (mapDictionary)
+                {
+                    var initial = Position();
+                    Task Advance(Lease next)
+                    {
+                        lock (persistenceGate)
+                        lock (mapDictionary)
+                        {
+                            Validate(next);
+                            // A file change can occur before any other listener refreshes the map.
+                            if (canWriteCheckpoints && !DiskMatches(CaptureLeases(ParseCheckpoints(ReadFile(filePath), out _).ToDictionary(GroupKey))))
+                                throw new StaleCheckpointException();
+                            StageCheckpoint(Namespace, Hub, ConsumerGroup, next, next.Offset);
+                            Accept(FindLease(SelectedKey, partition));
+                            if (pendingReaderChecks == null)
+                                pendingReaderChecks = new Dictionary<(string Group, string Partition), ReaderCheckpoint>();
+                            pendingReaderChecks[(SelectedKey, partition)] = this;
+                            return Task.CompletedTask;
+                        }
+                    }
+                    return (EventHubCheckpointIdentity.ResumeAfter(initial), Advance);
+                }
+            }
+#endif
+        }
+
+        private static HashSet<(string Group, string Partition)> StalePendingKeys(Dictionary<(string Group, string Partition), string> disk) =>
+            pendingReaderChecks == null
+                ? new HashSet<(string Group, string Partition)>()
+                : new HashSet<(string Group, string Partition)>(pendingReaderChecks.Where(pair =>
+                    !pair.Value.DiskMatches(disk) || !pair.Value.MapMatches()).Select(pair => pair.Key));
 
         // Requires the map lock. A missing entry is distinct from a stored default lease.
         private static Lease FindLease(string key, string partitionId) =>
@@ -446,38 +653,15 @@ namespace ServiceBusExplorer.Helpers
         }
 
 #if NETFRAMEWORK
-        // Capture the resume position and its comparison value together, before the reader starts.
-        // Another listener can reload the shared map while this reader's batch is still pending.
+        // Retain for callers that already resolved the identity. Production callers use
+        // the capture made before the modal confirmation, not a fresh snapshot afterward.
         public static (EventPosition StartingPosition, Func<Lease, Task> CheckpointAsync) OpenReaderCheckpoint(
             string ns, string eventHub, string consumerGroup, string partitionId, string fullHost = null)
         {
-            var key = Key(ns, eventHub, consumerGroup);
-            var hostKey = fullHost == null || fullHost == ns ? null : Key(fullHost, eventHub, consumerGroup);
-            Lease Current()
-            {
-                if (hostKey != null && FindLease(hostKey, partitionId) != null)
-                    throw new StaleCheckpointException();
-                return FindLease(key, partitionId);
-            }
-
-            lock (mapDictionary)
-            {
-                var initial = Current();
-                var expected = JsonConvert.SerializeObject(initial);
-                Task Advance(Lease next)
-                {
-                    lock (mapDictionary)
-                    {
-                        if (JsonConvert.SerializeObject(Current()) != expected)
-                            throw new StaleCheckpointException();
-                        ValidateLease(partitionId, next);
-                        StageCheckpoint(ns, eventHub, consumerGroup, next, next.Offset);
-                        expected = JsonConvert.SerializeObject(Current());
-                        return Task.CompletedTask;
-                    }
-                }
-                return (EventHubCheckpointIdentity.ResumeAfter(initial), Advance);
-            }
+            var reader = CaptureReaderCheckpoint(fullHost ?? ns, fullHost == ns ? null : ns, eventHub, consumerGroup, partitionId);
+            if (reader.SelectNamespace(fullHost != null && fullHost != ns ? LegacyCheckpointChoice.UseLegacy : LegacyCheckpointChoice.UseExactHost) != ns)
+                throw new StaleCheckpointException();
+            return reader.OpenFrameworkReader();
         }
 #endif
 
@@ -515,10 +699,7 @@ namespace ServiceBusExplorer.Helpers
         #endregion
 
         #region Private Static Methods
-        private static IOException LegacySelectionConflict() =>
-            new IOException("A full-host checkpoint appeared while the legacy checkpoint was open. Reload before advancing.");
-
-        private static void WriteFileUnderLock(string path, string content, string stagedGroup, Lease staged, string fullHostGroup)
+        private static void WriteFileUnderLock(string path, string content, string stagedGroup, Lease staged, ReaderCheckpoint reader)
         {
             var conflicts = false;
             List<EventProcessorCheckpointInfo> merged = null;
@@ -527,21 +708,38 @@ namespace ServiceBusExplorer.Helpers
                 bool sanitize;
                 try { merged = ParseCheckpoints(existing, out sanitize); }
                 catch (JsonException) { throw new IOException("The changed checkpoint file could not be read. It was not overwritten."); }
-                if (fullHostGroup != null && merged.Any(item => GroupKey(item) == fullHostGroup &&
-                    item.Leases.TryGetValue(staged.PartitionId, out var fullLease) && fullLease != null))
-                    throw LegacySelectionConflict();
                 var changed = ApplyLocalChanges(merged, out conflicts, out _);
                 return changed || sanitize ? Encoding.UTF8.GetBytes(JsonSerializerHelper.Serialize(merged, Formatting.Indented)) : existing;
+            }, bytes =>
+            {
+                if (reader == null && (pendingReaderChecks == null || pendingReaderChecks.Count == 0)) return;
+                var disk = CaptureLeases(ParseCheckpoints(bytes, out _).ToDictionary(GroupKey));
+                if ((reader != null && !reader.DiskMatches(disk)) || StalePendingKeys(disk).Count != 0)
+                    throw new StaleCheckpointException();
             });
 
             if (conflicts)
             {
                 var persisted = RebaseCommittedChanges(merged);
+                CompletePendingReaderChecks(persisted);
                 if (staged != null && persisted.TryGetValue((stagedGroup, staged.PartitionId), out var saved) &&
-                    saved == JsonConvert.SerializeObject(staged)) return;
+                    saved == Fingerprint(staged)) return;
                 throw new IOException("A partition checkpoint changed in another session. Its saved value was kept. Other changes were saved. Reconcile the pending change before reloading.");
             }
             InstallSnapshot(merged ?? itemList, hash);
+            CompletePendingReaderChecks(lastReadLeases);
+        }
+
+        private static void CompletePendingReaderChecks(Dictionary<(string Group, string Partition), string> persisted)
+        {
+            if (pendingReaderChecks == null) return;
+            foreach (var pair in pendingReaderChecks.ToArray())
+            {
+                if (DiskFingerprint(persisted, pair.Key.Group, pair.Key.Partition) !=
+                    Fingerprint(FindLease(pair.Key.Group, pair.Key.Partition))) continue;
+                pair.Value.AcceptDisk(persisted);
+                pendingReaderChecks.Remove(pair.Key);
+            }
         }
 
         private static Dictionary<(string Group, string Partition), string> RebaseCommittedChanges(
@@ -569,7 +767,8 @@ namespace ServiceBusExplorer.Helpers
         }
 
         private static bool ApplyLocalChanges(List<EventProcessorCheckpointInfo> items, out bool conflicts,
-            out Dictionary<(string Group, string Partition), string> disk)
+            out Dictionary<(string Group, string Partition), string> disk,
+            HashSet<(string Group, string Partition)> disregard = null)
         {
             var groups = items.ToDictionary(GroupKey);
             disk = CaptureLeases(groups);
@@ -579,6 +778,7 @@ namespace ServiceBusExplorer.Helpers
             var changed = false;
             foreach (var key in baseline.Keys.Union(local.Keys))
             {
+                if (disregard != null && disregard.Contains(key)) continue;
                 baseline.TryGetValue(key, out var original);
                 local.TryGetValue(key, out var pending);
                 disk.TryGetValue(key, out var saved);
