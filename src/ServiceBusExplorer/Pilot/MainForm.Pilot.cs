@@ -90,6 +90,7 @@ namespace ServiceBusExplorer.Forms
             AddPilotServiceAction("Inspect Event Hub (SAS)", InspectEventHubAsync);
             AddPilotServiceAction("Read next Event Hub event from checkpoint", ReadCheckpointEventAsync);
             AddPilotServiceAction("Edit Notification Hub registration template", EditRegistrationAsync);
+            AddPilotServiceAction("Publish Event Grid event", PublishEventGridEventAsync);
             savedConnectionsToolStripMenuItem.Visible = false;
             logOutFromEntraToolStripMenuItem.Visible = false;
             manageArmEventHubMenuItem.Visible = false;
@@ -582,6 +583,8 @@ namespace ServiceBusExplorer.Forms
             }
 
             e.Cancel = true;
+            // Let the modal editor report the outcome of an interrupted publish before exiting.
+            if (OwnedForms.OfType<EventGridPublishForm>().Any()) return;
             if (OwnedForms.OfType<MessageForm>().Any(form => form.IsSending))
             {
                 WriteToLog("Wait for the active message send to finish before closing.");

@@ -1,0 +1,113 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.ExceptionServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using ServiceBusExplorer.Forms;
+using Xunit;
+using static ServiceBusExplorer.Pilot.Tests.EventGridPublisherTests;
+
+namespace ServiceBusExplorer.Pilot.Tests;
+
+public sealed partial class PilotQueueTests
+{
+    [Theory]
+    [InlineData("cancel")]
+    [InlineData("publish")]
+    [InlineData("cancel pending")]
+    public Task FileMenuPublishesOnlyOnExplicitActionAndAllowsCancellation(string action) => OnDesktopThread(async () =>
+    {
+        var transports = new List<Transport>();
+        using var main = new MainForm("", () =>
+        {
+            var handler = new Transport(pause: action == "cancel pending");
+            transports.Add(handler);
+            return handler;
+        });
+        main.Show();
+        var command = FileMenu(main).DropDownItems.Cast<ToolStripItem>().Single(item => item.Text == "Publish Event Grid event");
+        var log = Find<ListBox>(main, "lstLog");
+        var before = log.Items.Count;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        using var driver = new System.Windows.Forms.Timer { Interval = 10 };
+        ExceptionDispatchInfo error = null;
+        bool opened = false, canceled = false;
+        driver.Tick += (_, _) =>
+        {
+            var modal = main.OwnedForms.FirstOrDefault(form => form.Modal && form.Visible);
+            if (modal == null) return;
+            try
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                var editor = Assert.IsType<EventGridPublishForm>(modal);
+                var publish = Find<Button>(editor, "btnPublish");
+                if (!opened)
+                {
+                    opened = true;
+                    Assert.False(command.Enabled);
+                    Assert.Null(editor.AcceptButton);
+                    Assert.Contains("pilot.westus-1.eventgrid.azure.net/orders", Find<Label>(editor, "lblDestination").Text);
+                    Find<TextBox>(editor, "txtSource").Text = "/pilot/orders";
+                    Find<TextBox>(editor, "txtType").Text = "Order.Created";
+                    var data = Find<TextBox>(editor, "txtData");
+                    data.Text = "{private";
+                    publish.PerformClick();
+                    Assert.Equal(DialogResult.None, editor.DialogResult);
+                    Assert.Equal("{private", data.Text);
+                    Assert.Contains("JSON", Find<Label>(editor, "lblStatus").Text);
+                    Assert.False(data.ReadOnly);
+                    data.Text = Data;
+                    Assert.All(transports, handler => Assert.Equal(0, handler.Count));
+                    Find<Button>(editor, action == "cancel" ? "btnCancel" : "btnPublish").PerformClick();
+                }
+                if (action == "cancel pending" && !canceled && transports.Last().Started.Task.IsCompleted)
+                {
+                    canceled = true;
+                    Assert.False(publish.Enabled);
+                    Assert.True(Find<TextBox>(editor, "txtData").ReadOnly);
+                    Find<Button>(editor, "btnCancel").PerformClick();
+                }
+            }
+            catch (Exception ex)
+            {
+                error ??= ExceptionDispatchInfo.Capture(ex);
+                modal.DialogResult = DialogResult.Cancel;
+            }
+        };
+        SubmitParameters(main, command, prompt =>
+        {
+            var key = Find<TextBox>(prompt, "txtTopic access key");
+            Assert.True(key.UseSystemPasswordChar);
+            key.Text = Key;
+            Find<TextBox>(prompt, "txtNamespace HTTPS endpoint").Text = Endpoint;
+            Find<TextBox>(prompt, "txtTopic name").Text = "orders";
+            driver.Start();
+        });
+        driver.Stop();
+        error?.Throw();
+        Assert.True(opened);
+        Assert.True(command.Enabled);
+        Assert.Empty(main.OwnedForms);
+        var messages = log.Items.Cast<string>().Skip(before);
+        if (action == "cancel")
+        {
+            Assert.Empty(messages);
+            Assert.All(transports, handler => Assert.Equal(0, handler.Count));
+        }
+        else
+        {
+            var request = Assert.Single(transports, handler => handler.Count != 0);
+            Assert.Equal(1, request.Count);
+            Assert.Equal(action == "cancel pending", request.Canceled);
+            var message = Assert.Single(messages);
+            Assert.Contains(request.Event.GetProperty("id").GetString(), message);
+            Assert.Contains(request.Canceled ? "canceled" : "accepted", message, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(Key, message);
+            Assert.DoesNotContain("private", message);
+        }
+        await CloseAsync(main);
+    });
+}

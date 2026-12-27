@@ -15,11 +15,11 @@ namespace ServiceBusExplorer.Forms
 {
     public partial class MainForm
     {
-        private readonly Func<HttpMessageHandler> createInspectionHandler = () => new HttpClientHandler { AllowAutoRedirect = false };
+        private readonly Func<HttpMessageHandler> createServiceHandler = () => new HttpClientHandler { AllowAutoRedirect = false };
 
-        internal MainForm(string logMessage, Func<HttpMessageHandler> createInspectionHandler) : this(logMessage)
+        internal MainForm(string logMessage, Func<HttpMessageHandler> createServiceHandler) : this(logMessage)
         {
-            this.createInspectionHandler = createInspectionHandler;
+            this.createServiceHandler = createServiceHandler;
         }
 
         private void AddPilotServiceAction(string title, Func<CancellationToken, Task> action)
@@ -48,6 +48,26 @@ namespace ServiceBusExplorer.Forms
                 prompt.Dispose();
                 throw;
             }
+        }
+
+        private Task PublishEventGridEventAsync(CancellationToken token)
+        {
+            PilotEventGridPublisher publisher;
+            using (var prompt = ServicePrompt("Publish Event Grid event", "Topic access key", "Namespace HTTPS endpoint", "Topic name"))
+            {
+                if (prompt.ShowDialog(this) != DialogResult.OK || token.IsCancellationRequested) return Task.CompletedTask;
+                var values = prompt.ParameterValues;
+                if (!PilotEventGridPublisher.TryCreate(values[1], values[2], values[0], out publisher, out var error))
+                {
+                    WriteToLog(error);
+                    return Task.CompletedTask;
+                }
+            }
+
+            using var editor = new EventGridPublishForm(publisher, createServiceHandler, token);
+            editor.ShowDialog(this);
+            if (editor.Outcome != null) WriteToLog(editor.Outcome);
+            return Task.CompletedTask;
         }
 
         internal delegate Task<int> CheckpointReader(string connectionString, string hub, string group, string partitionId,
@@ -258,7 +278,7 @@ namespace ServiceBusExplorer.Forms
         {
             using var prompt = ServicePrompt("Inspect Event Hub", "Namespace SAS key connection string", "Event Hub name");
             if (prompt.ShowDialog(this) != DialogResult.OK) return;
-            using var http = new HttpClient(createInspectionHandler());
+            using var http = new HttpClient(createServiceHandler());
             var result = await PilotEventHubAdministration.InspectAsync(http, prompt.ParameterValues[0], prompt.ParameterValues[1], token);
             if (!closing) WriteToLog(result);
         }

@@ -82,6 +82,21 @@ For the positive check, use a dedicated test namespace policy with **Manage**. T
 - [ ] On Windows with a disposable hub, verify Yes, No, Cancel, Keep, Advance and restart, including a competing edit before and after staging. Check the Framework listener with file persistence enabled and disabled.
 - [ ] Verify checkpoint continuity on a disposable hub when rolling back from the exact pilot candidate to the released 6.5.0 Framework binary and returning to the pilot. Pre-6.5.0 rollback remains outside this verified path.
 
+## Publish one Event Grid event
+
+Choose **File → Publish Event Grid event**. This action is independent of the current Service Bus connection. It supports [public Azure Event Grid namespace topics](https://learn.microsoft.com/en-us/rest/api/eventgrid/namespace/publish-cloud-event/publish-cloud-event?view=rest-eventgrid-namespace-2024-06-01) with local key authentication enabled.
+
+1. Enter the topic access key in the masked field, the namespace HTTPS endpoint (for example, `https://example.westus-1.eventgrid.azure.net/`) and the topic name (`orders`). Use the bare Base64 topic key. Leave out credentials, ports, paths, queries and fragments from the endpoint. The pilot keeps the key in memory for this action.
+2. Choose **OK** and check the destination in the editor. Enter a source URI reference such as `/pilot/orders`, a type such as `Pilot.OrderCreated` and a JSON object such as `{"run":"replace-with-a-unique-marker","items":[1,2]}`. Enter only the data object. The pilot supplies the CloudEvent envelope, timestamp and a fresh ID. The complete event must fit in 1 MiB.
+3. Choose **Publish** once. Check the log for the event ID. Acceptance confirms the publisher request only. After cancellation during transmission, timeout or any unconfirmed result, check the subscription for that ID before deciding whether to publish again. The pilot sends no automatic retry. A new publish creates a new ID and could duplicate the business event.
+
+### Pending live check on Windows
+
+- [ ] Record the exact commit and start both Release executables in a disposable profile. In a dedicated nonproduction namespace, prepare a new topic and an unfiltered **Queue** (pull) subscription **before publishing**. Keep other consumers off the subscription. In the Framework app choose **File → Connect to Event Grid** with an identity allowed to browse the namespace and list topic keys. Expand the topic and confirm the subscription is present.
+- [ ] In the pilot, cancel before publishing and verify no event arrives. Repeat with malformed JSON and check that the editor keeps the draft. Correct it with a unique marker, publish once and record the acceptance result and ID. Keep keys, headers and sensitive data out of evidence.
+- [ ] In Framework, right-click that subscription, choose **Receive Events** and inspect the received JSON. Match the ID, source, type and complete data object, including the marker. Record receipt separately. If nothing matches within two minutes, record the missing receipt and investigate routing before any resend.
+- [ ] Try a well-formed incorrect key and check for safe access guidance. Test cancel during a delayed send and reconcile any unconfirmed ID independently. Close the pilot, check Framework settings and remove only the disposable resources created for this check.
+
 ## Verify against Framework
 
 From the repository root, build and run the release-default solution with matching version values.
