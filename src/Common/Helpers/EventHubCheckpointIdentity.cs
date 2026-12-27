@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using EventPosition = Azure.Messaging.EventHubs.Consumer.EventPosition;
 #if NETFRAMEWORK
 using Microsoft.ServiceBus.Messaging;
@@ -8,6 +9,14 @@ using Lease = ServiceBusExplorer.Helpers.PartitionCheckpoint;
 
 namespace ServiceBusExplorer.Helpers
 {
+    internal sealed class StaleCheckpointException : IOException
+    {
+        public StaleCheckpointException()
+            : base("The checkpoint changed while this reader was active. Restart the listener to use the current position.") { }
+    }
+
+    public enum LegacyCheckpointChoice { UseLegacy, UseExactHost, Cancel }
+
     public static class EventHubCheckpointIdentity
     {
         public static EventPosition ResumeAfter(Lease lease) =>
@@ -16,13 +25,15 @@ namespace ServiceBusExplorer.Helpers
 
         // New checkpoints use the exact host. Only consider a legacy key that the caller
         // used for this connection. In particular, IoT never falls back to a DNS label.
-        internal static string SelectNamespace(string host, string legacyName, Func<string, bool> hasPartition)
+        internal static string SelectNamespace(string host, string legacyName, Func<string, long?> sequence)
         {
             if (host == null) throw new ArgumentNullException(nameof(host));
             if (string.IsNullOrWhiteSpace(host)) throw new ArgumentException("A checkpoint host is required.", nameof(host));
-            if (hasPartition(host) || string.IsNullOrEmpty(legacyName) ||
+            if (string.IsNullOrEmpty(legacyName) ||
                 !host.StartsWith(legacyName + ".", StringComparison.OrdinalIgnoreCase)) return host;
-            return hasPartition(legacyName) ? legacyName : host;
+            var exact = sequence(host);
+            var legacy = sequence(legacyName);
+            return legacy.HasValue && (!exact.HasValue || legacy.Value > exact.Value) ? legacyName : host;
         }
 
         // Only extract public identity fields. Never retain/log credentials from old namespace keys.

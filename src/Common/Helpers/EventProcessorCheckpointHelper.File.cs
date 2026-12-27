@@ -130,9 +130,10 @@ namespace ServiceBusExplorer.Helpers
         }
 
         private static byte[] SaveSnapshotUnderLock(string path, byte[] bytes, byte[] expectedHash,
-            Func<byte[], byte[]> reconcile)
+            Func<byte[], byte[]> reconcile, Action<byte[]> validate = null)
         {
             var existing = ReadFile(path);
+            validate?.Invoke(existing);
             var currentHash = Hash(existing);
             var toSave = bytes;
             if (existing == null ? expectedHash != null : expectedHash == null || !currentHash.SequenceEqual(expectedHash))

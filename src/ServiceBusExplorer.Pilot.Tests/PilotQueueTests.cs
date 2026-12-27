@@ -738,7 +738,8 @@ public sealed class PilotQueueTests
         var file = (ToolStripMenuItem)Assert.Single(main.Controls.OfType<MenuStrip>()).Items["fileToolStripMenuItem"];
         var command = file.DropDownItems.Cast<ToolStripItem>().Single(item => item.Text == "Read next Event Hub event from checkpoint");
         System.Runtime.ExceptionServices.ExceptionDispatchInfo error = null;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
         using var driver = new System.Windows.Forms.Timer { Interval = 10 };
         var dialogs = 0;
         driver.Tick += (_, _) =>
@@ -768,7 +769,7 @@ public sealed class PilotQueueTests
                 error?.Throw();
                 timeout.Token.ThrowIfCancellationRequested();
             }
-            await Task.Delay(10);
+            await Task.Delay(10, CancellationToken.None); // Let the modal unwind before reporting cancellation.
         }
         driver.Stop();
         error?.Throw();
