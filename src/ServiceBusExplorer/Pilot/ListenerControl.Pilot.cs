@@ -14,6 +14,7 @@ namespace ServiceBusExplorer.Controls
     {
         private int refreshing;
         private SortableBindingList<DesktopMessage> filteredMessages;
+        private DesktopMessage[] menuSelection = Array.Empty<DesktopMessage>();
 
         private async void timer_Elapsed(object sender, System.Timers.ElapsedEventArgs e)
         {
@@ -50,9 +51,64 @@ namespace ServiceBusExplorer.Controls
             repairAndResubmitMessageToolStripMenuItem.ToolTipText = "Open the received message in the read-only viewer.";
             messagesContextMenuStrip.Items.Remove(resubmitMessageToolStripMenuItem);
             messagesContextMenuStrip.Items.Remove(resubmitSelectedMessagesInBatchModeToolStripMenuItem);
-            messagesContextMenuStrip.Items.Remove(saveSelectedMessageToolStripMenuItem);
-            messagesContextMenuStrip.Items.Remove(saveSelectedMessagesToolStripMenuItem);
             messageBindingList.ListChanged += OnPilotMessageListChanged;
+        }
+
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal Func<bool, (string Path, bool Overwrite, bool BodyOnly)> ChooseExportFile { get; set; }
+
+        private DesktopMessage[] SelectedDeliveries() =>
+            messagesDataGridView.SelectedRows.Cast<DataGridViewRow>()
+                .Where(row => row.Visible && !row.IsNewRow)
+                .OrderBy(row => row.Index)
+                .Select(row => row.DataBoundItem)
+                .OfType<DesktopMessage>()
+                .ToArray();
+
+        private void ShowPilotMessageMenu(int rowIndex)
+        {
+            menuSelection = Array.Empty<DesktopMessage>();
+            if (shuttingDown || !messagesDataGridView.Visible || rowIndex >= messagesDataGridView.RowCount) return;
+            var row = messagesDataGridView.Rows[rowIndex];
+            if (!row.Visible || !(row.DataBoundItem is DesktopMessage)) return;
+            if (!row.Selected)
+            {
+                messagesDataGridView.ClearSelection();
+                messagesDataGridView.CurrentCell = row.Cells[0];
+                row.Selected = true;
+            }
+
+            menuSelection = SelectedDeliveries();
+            if (menuSelection.Length == 0) return;
+            var single = menuSelection.Length == 1;
+            repairAndResubmitMessageToolStripMenuItem.Visible = single;
+            toolStripSeparator1.Visible = single;
+            saveSelectedMessageToolStripMenuItem.Visible = single;
+            saveSelectedMessagesToolStripMenuItem.Visible = !single;
+            messagesContextMenuStrip.Show(Cursor.Position);
+        }
+
+        // Filtering, sorting or a nested modal message loop can rebind an index to another delivery.
+        private bool StillSelected(DesktopMessage[] selection) =>
+            !shuttingDown && messagesDataGridView.Visible && selection.SequenceEqual(SelectedDeliveries());
+
+        private void ViewSelectedMessage()
+        {
+            if (menuSelection.Length != 1 || !StillSelected(menuSelection)) return;
+            using var viewer = MessageForm.CreateViewer(queueName, menuSelection[0], writeToLog);
+            viewer.ShowDialog(FindForm());
+        }
+
+        private void saveSelectedMessageToolStripMenuItem_Click(object sender, EventArgs e) => SaveSelection(batch: false);
+
+        private void saveSelectedMessagesToolStripMenuItem_Click(object sender, EventArgs e) => SaveSelection(batch: true);
+
+        private void SaveSelection(bool batch)
+        {
+            var selection = menuSelection;
+            if (selection.Length == 0 || (selection.Length > 1) != batch || !StillSelected(selection)) return;
+            MessageExportDialog.Save(this, saveFileDialog, selection, ChooseExportFile,
+                writeToLog, () => StillSelected(selection));
         }
 
         private async Task StartPilotQueueProcessorAsync(CancellationToken cancellationToken)
@@ -76,6 +132,7 @@ namespace ServiceBusExplorer.Controls
 
         private void OnPilotMessageListChanged(object sender, ListChangedEventArgs e)
         {
+            if (e.ListChangedType == ListChangedType.Reset) menuSelection = Array.Empty<DesktopMessage>();
             if (filteredMessages == null) return;
             if (e.ListChangedType == ListChangedType.ItemAdded)
             {

@@ -712,6 +712,7 @@ namespace ServiceBusExplorer.Forms
             }
         }
 
+#if NETFRAMEWORK
         private void btnSave_Click(object sender, EventArgs e)
         {
             if (string.IsNullOrWhiteSpace(txtMessageText.Text))
@@ -740,13 +741,10 @@ namespace ServiceBusExplorer.Forms
         private string CreateFileName()
         {
             return string.Format(MessageFileFormat,
-#if NETFRAMEWORK
                                  CultureInfo.CurrentCulture.TextInfo.ToTitleCase(serviceBusHelper.Namespace),
-#else
-                                 serviceBusHelper?.FullyQualifiedNamespace ?? "Offline",
-#endif
                                  DateTime.Now.ToString(CultureInfo.InvariantCulture).Replace('/', '-').Replace(':', '-'));
         }
+#endif
 
         private void propertiesDataGridView_DataError(object sender, DataGridViewDataErrorEventArgs e)
         {
