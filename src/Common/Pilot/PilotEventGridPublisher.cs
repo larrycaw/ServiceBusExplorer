@@ -17,6 +17,7 @@ namespace ServiceBusExplorer.Helpers
     internal sealed class PilotEventGridPublisher
     {
         private const int MaxEventBytes = 1024 * 1024;
+        private const string TooLarge = "Reduce the event size to 1 MiB or less, including CloudEvent metadata.";
         private static readonly UTF8Encoding StrictUtf8 = new(false, true);
         private readonly Uri endpoint;
         private readonly string topic;
@@ -97,25 +98,37 @@ namespace ServiceBusExplorer.Helpers
         private static string PrepareEvent(string source, string type, string data, out CloudEvent cloudEvent)
         {
             cloudEvent = null;
-            const string tooLarge = "Reduce the event size to 1 MiB or less, including CloudEvent metadata.";
-            const string invalidJson = "Enter one valid JSON object without duplicate properties.";
             if (source?.Length > MaxEventBytes || type?.Length > MaxEventBytes || data?.Length > MaxEventBytes)
-                return tooLarge;
+                return TooLarge;
+            var error = ValidateMetadata(source, type);
+            if (error != null) return error;
+            return CreateJsonEvent(source, type, data, out cloudEvent);
+        }
+
+        private static string ValidateMetadata(string source, string type)
+        {
             if (string.IsNullOrEmpty(source) || source.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)) ||
                 !Uri.IsWellFormedUriString(source, UriKind.RelativeOrAbsolute))
                 return "Enter an event source URI reference, e.g. /pilot.";
             if (string.IsNullOrWhiteSpace(type) || type.Any(char.IsControl))
                 return "Enter an event type without control characters.";
+            return null;
+        }
+
+        private static string CreateJsonEvent(string source, string type, string data, out CloudEvent cloudEvent)
+        {
+            cloudEvent = null;
+            const string invalidJson = "Enter one valid JSON object without duplicate properties.";
             if (string.IsNullOrWhiteSpace(data)) return invalidJson;
             try
             {
                 // Reject invalid UTF-16 before the serializer can silently replace part of the metadata.
-                if (StrictUtf8.GetByteCount(source) + StrictUtf8.GetByteCount(type) > MaxEventBytes) return tooLarge;
+                if (StrictUtf8.GetByteCount(source) + StrictUtf8.GetByteCount(type) > MaxEventBytes) return TooLarge;
                 using var json = JsonDocument.Parse(data, new JsonDocumentOptions { AllowDuplicateProperties = false });
                 if (json.RootElement.ValueKind != JsonValueKind.Object) return invalidJson;
                 cloudEvent = new CloudEvent(source, type, json.RootElement);
                 // Include the generated ID, timestamp and any escaping in the wire-size check.
-                return JsonSerializer.SerializeToUtf8Bytes(cloudEvent).Length > MaxEventBytes ? tooLarge : null;
+                return JsonSerializer.SerializeToUtf8Bytes(cloudEvent).Length > MaxEventBytes ? TooLarge : null;
             }
             catch (EncoderFallbackException)
             {

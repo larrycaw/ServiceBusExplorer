@@ -23,8 +23,22 @@ public class EventGridPublisherTests
         return publisher;
     }
 
+    [Fact]
+    public void RejectsHttpForAnOtherwiseValidNamespaceBeforeCreatingAPublisher()
+    {
+        var secure = new Uri(Endpoint);
+        Assert.True(PilotEventGridPublisher.TryCreate(secure.AbsoluteUri, "orders", Key, out _, out var error), error);
+
+        var insecure = new UriBuilder(secure) { Scheme = Uri.UriSchemeHttp, Port = -1 }.Uri;
+        Assert.True(insecure.IsDefaultPort);
+        Assert.False(PilotEventGridPublisher.TryCreate(insecure.AbsoluteUri, "orders", Key, out var publisher, out error));
+        Assert.Null(publisher);
+        Assert.Contains("HTTPS", error);
+        Assert.DoesNotContain(insecure.Host, error);
+        Assert.DoesNotContain(Key, error);
+    }
+
     [Theory]
-    [InlineData("http://pilot.westus-1.eventgrid.azure.net")]
     [InlineData("https://private@pilot.westus-1.eventgrid.azure.net")]
     [InlineData("https://pilot.westus-1.eventgrid.azure.net.invalid")]
     [InlineData("https://sub.pilot.westus-1.eventgrid.azure.net")]
