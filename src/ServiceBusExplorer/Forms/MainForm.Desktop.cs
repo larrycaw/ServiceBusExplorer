@@ -16,7 +16,6 @@ namespace ServiceBusExplorer.Forms
         private MainForm()
         {
             InitializeComponent();
-            ThemeManager.SetHeaderBrandLogo(logoPictureBox);
             mainSplitterDistance = mainSplitContainer.SplitterDistance;
             splitterContainerDistance = splitContainer.SplitterDistance;
             treeViewFontSize = (decimal)serviceBusTreeView.Font.Size;
