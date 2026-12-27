@@ -14,4 +14,7 @@
     <BaseOutputPath>bin\Pilot\</BaseOutputPath>
     <DefaultItemExcludes>$(DefaultItemExcludes);obj\**;bin\**</DefaultItemExcludes>
   </PropertyGroup>
+  <ItemGroup Condition="'$(IsDesktopPilot)' == 'true'">
+    <GlobalAnalyzerConfigFiles Include="$(MSBuildThisFileDirectory)Pilot.globalconfig" />
+  </ItemGroup>
 </Project>
