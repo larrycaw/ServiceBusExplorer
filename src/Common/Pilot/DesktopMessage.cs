@@ -67,5 +67,8 @@ namespace ServiceBusExplorer.Helpers
         }
 
         public ServiceBusMessage ToServiceBusMessage() => message;
+
+        // The SDK send copy omits delivery annotations and some application properties.
+        internal AmqpAnnotatedMessage GetReceivedAmqpMessage() => received?.GetRawAmqpMessage();
     }
 }

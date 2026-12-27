@@ -10,6 +10,8 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Read pilot exports with the same JSON template contract as the Framework desktop. -->
+    <Compile Include="..\Common\Helpers\BrokeredMessageTemplate.cs" Link="BrokeredMessageTemplate.cs" />
     <Reference Include="FastColoredTextBox">
       <HintPath>..\ServiceBusExplorer\Libraries\FastColoredTextBox.dll</HintPath>
     </Reference>

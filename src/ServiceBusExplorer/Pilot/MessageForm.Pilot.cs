@@ -55,7 +55,7 @@ namespace ServiceBusExplorer.Forms
             cboSenderInspector.Visible = false;
             lblReceiverInspector.Visible = false;
             chkRemove.Visible = false;
-            btnSave.Visible = false;
+            btnSave.Visible = !composing;
             cboBodyType.Enabled = false;
             btnSubmit.Text = "Send";
             btnSubmit.Visible = composing;
@@ -139,6 +139,16 @@ namespace ServiceBusExplorer.Forms
             cboSenderInspector.Left = lblReceiverInspector.Right + spacing;
             cboBodyType.Left = gridRight - cboBodyType.Width;
             lblBody.Left = cboBodyType.Left - spacing - lblBody.Width;
+        }
+
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal Func<bool, (string Path, bool Overwrite, bool BodyOnly)> ChooseExportFile { get; set; }
+
+        private void btnSave_Click(object sender, EventArgs e)
+        {
+            if (serviceBusHelper != null || ownerClosing) return;
+            MessageExportDialog.Save(this, saveFileDialog, new[] { brokeredMessage }, ChooseExportFile,
+                writeToLog, () => !ownerClosing);
         }
 
         private async void btnSubmit_Click(object sender, EventArgs e) => await SendComposedMessageAsync();

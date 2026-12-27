@@ -760,23 +760,27 @@ namespace ServiceBusExplorer.Controls
             {
                 return;
             }
+#if NETFRAMEWORK
             messagesDataGridView.Rows[e.RowIndex].Selected = true;
             var multipleSelectedRows = messagesDataGridView.SelectedRows.Count > 1;
-#if NETFRAMEWORK
             repairAndResubmitMessageToolStripMenuItem.Visible = !multipleSelectedRows;
             resubmitMessageToolStripMenuItem.Visible = !multipleSelectedRows;
             saveSelectedMessageToolStripMenuItem.Visible = !multipleSelectedRows;
             resubmitSelectedMessagesInBatchModeToolStripMenuItem.Visible = multipleSelectedRows;
             saveSelectedMessagesToolStripMenuItem.Visible = multipleSelectedRows;
-#else
-            repairAndResubmitMessageToolStripMenuItem.Visible = !multipleSelectedRows;
-#endif
             messagesContextMenuStrip.Show(Cursor.Position);
+#else
+            ShowPilotMessageMenu(e.RowIndex);
+#endif
         }
 
         private void repairAndResubmitMessageToolStripMenuItem_Click(object sender, EventArgs e)
         {
+#if NETFRAMEWORK
             messagesDataGridView_CellDoubleClick(messagesDataGridView, new DataGridViewCellEventArgs(0, currentMessageRowIndex));
+#else
+            ViewSelectedMessage();
+#endif
         }
 
         private async void resubmitMessageToolStripMenuItem_Click(object sender, EventArgs e)
@@ -1874,6 +1878,7 @@ namespace ServiceBusExplorer.Controls
             }
         }
 
+#if NETFRAMEWORK
         private void saveSelectedMessageToolStripMenuItem_Click(object sender, EventArgs e)
         {
             try
@@ -1944,12 +1949,8 @@ namespace ServiceBusExplorer.Controls
                 }
                 using (var writer = new StreamWriter(saveFileDialog.FileName))
                 {
-#if NETFRAMEWORK
                     var bodies = brokeredMessages.Select(bm => serviceBusHelper.GetMessageText(bm,
                         MainForm.SingletonMainForm.UseAscii, out _));
-#else
-                    var bodies = brokeredMessages.Select(message => message.BodyText);
-#endif
                     writer.Write(MessageSerializationHelper.Serialize(brokeredMessages, bodies));
                 }
             }
@@ -1962,13 +1963,10 @@ namespace ServiceBusExplorer.Controls
         private string CreateFileName()
         {
             return string.Format(MessageFileFormat,
-#if NETFRAMEWORK
                                  CultureInfo.CurrentCulture.TextInfo.ToTitleCase(serviceBusHelper.Namespace),
-#else
-                                 serviceBusHelper?.FullyQualifiedNamespace ?? "Offline",
-#endif
                                  DateTime.Now.ToString(CultureInfo.InvariantCulture).Replace('/', '-').Replace(':', '-'));
         }
+#endif
         #endregion
     }
 }
