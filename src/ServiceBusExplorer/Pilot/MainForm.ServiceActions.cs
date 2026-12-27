@@ -15,11 +15,12 @@ namespace ServiceBusExplorer.Forms
 {
     public partial class MainForm
     {
-        private readonly Func<HttpMessageHandler> createServiceHandler = () => new HttpClientHandler { AllowAutoRedirect = false };
+        internal Func<HttpMessageHandler> CreateServiceHandler { get; } =
+            () => new HttpClientHandler { AllowAutoRedirect = false };
 
         internal MainForm(string logMessage, Func<HttpMessageHandler> createServiceHandler) : this(logMessage)
         {
-            this.createServiceHandler = createServiceHandler;
+            CreateServiceHandler = createServiceHandler;
         }
 
         private void AddPilotServiceAction(string title, Func<CancellationToken, Task> action)
@@ -64,7 +65,7 @@ namespace ServiceBusExplorer.Forms
                 }
             }
 
-            using var editor = new EventGridPublishForm(publisher, createServiceHandler, token);
+            using var editor = new EventGridPublishForm(publisher, CreateServiceHandler, token);
             editor.ShowDialog(this);
             if (editor.Outcome != null) WriteToLog(editor.Outcome);
             return Task.CompletedTask;
@@ -278,7 +279,7 @@ namespace ServiceBusExplorer.Forms
         {
             using var prompt = ServicePrompt("Inspect Event Hub", "Namespace SAS key connection string", "Event Hub name");
             if (prompt.ShowDialog(this) != DialogResult.OK) return;
-            using var http = new HttpClient(createServiceHandler());
+            using var http = new HttpClient(CreateServiceHandler());
             var result = await PilotEventHubAdministration.InspectAsync(http, prompt.ParameterValues[0], prompt.ParameterValues[1], token);
             if (!closing) WriteToLog(result);
         }

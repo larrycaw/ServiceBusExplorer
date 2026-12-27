@@ -171,6 +171,44 @@ public class EventGridPublisherTests
         Assert.Equal(0, before.Count);
     }
 
+    [Fact]
+    public async Task PublishTimeoutStopsThePendingRequestWithoutCancelingTheCallerOrRetrying()
+    {
+        var clock = new PublishClock();
+        var caller = TestContext.Current.CancellationToken;
+        var pending = new Transport(pause: true);
+        var send = Publisher().PublishAsync(pending, Source, Type, Data, caller, clock);
+        await pending.Started.Task.WaitAsync(TimeSpan.FromSeconds(5), caller);
+        Assert.Equal(TimeSpan.FromSeconds(30), clock.DueTime);
+        Assert.False(send.IsCompleted);
+        clock.Fire();
+
+        var outcome = await send.WaitAsync(TimeSpan.FromSeconds(5), caller);
+        Assert.False(caller.IsCancellationRequested);
+        Assert.True(pending.Canceled);
+        Assert.Equal(1, pending.Count);
+        Assert.True(outcome.Attempted);
+        Assert.Contains("unconfirmed", outcome.Message);
+        Assert.Contains("timed out", outcome.Message);
+        Assert.Contains(pending.Event.GetProperty("id").GetString(), outcome.Message);
+        Assert.Contains("Check the subscription", outcome.Message);
+        Assert.DoesNotContain(Key, outcome.Message);
+        Assert.DoesNotContain("private", outcome.Message);
+    }
+
+    private sealed class PublishClock : TimeProvider
+    {
+        internal TimeSpan DueTime { get; private set; }
+        internal Action Fire { get; private set; }
+
+        public override ITimer CreateTimer(TimerCallback callback, object state, TimeSpan dueTime, TimeSpan period)
+        {
+            DueTime = dueTime;
+            Fire = () => callback(state);
+            return base.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+    }
+
     internal sealed class Transport(HttpStatusCode status = HttpStatusCode.OK, bool pause = false,
         Exception failure = null) : HttpMessageHandler
     {

@@ -63,7 +63,7 @@ namespace ServiceBusExplorer.Helpers
         }
 
         internal async Task<(bool Attempted, string Message)> PublishAsync(HttpMessageHandler handler,
-            string source, string type, string data, CancellationToken token)
+            string source, string type, string data, CancellationToken token, TimeProvider clock = null)
         {
             using var http = new HttpClient(handler);
             if (token.IsCancellationRequested) return (false, "Publish canceled before sending.");
@@ -78,13 +78,13 @@ namespace ServiceBusExplorer.Helpers
                 Diagnostics = { IsLoggingEnabled = false, IsDistributedTracingEnabled = false }
             };
             var client = new EventGridSenderClient(endpoint, topic, credential, options);
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            timeout.CancelAfter(TimeSpan.FromSeconds(30));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30), clock ?? TimeProvider.System);
+            using var send = CancellationTokenSource.CreateLinkedTokenSource(token, timeout.Token);
             if (token.IsCancellationRequested) return (false, "Publish canceled before sending.");
 
             try
             {
-                using var response = await client.SendAsync(cloudEvent, timeout.Token).ConfigureAwait(false);
+                using var response = await client.SendAsync(cloudEvent, send.Token).ConfigureAwait(false);
                 return (true, $"Event Grid accepted event {cloudEvent.Id}. Verify receipt independently on the subscription.");
             }
             catch (Exception ex)

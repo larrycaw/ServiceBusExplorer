@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net.Http;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,11 +14,30 @@ namespace ServiceBusExplorer.Pilot.Tests;
 
 public sealed partial class PilotQueueTests
 {
+    [Fact]
+    public Task DefaultEventGridHandlerDisablesAutomaticRedirects() => OnDesktopThread(() =>
+    {
+        using var main = new MainForm("");
+        using var handler = main.CreateServiceHandler();
+        Assert.False(Assert.IsType<HttpClientHandler>(handler).AllowAutoRedirect);
+        return Task.CompletedTask;
+    });
+
+    [Fact]
+    public Task ReopeningMainFormStartsWithEmptyEventGridFieldsAndNoSensitiveLogEntries() => OnDesktopThread(async () =>
+    {
+        await RunEventGridMenuAsync("publish");
+        await RunEventGridMenuAsync("cancel");
+    });
+
     [Theory]
     [InlineData("cancel")]
     [InlineData("publish")]
     [InlineData("cancel pending")]
-    public Task FileMenuPublishesOnlyOnExplicitActionAndAllowsCancellation(string action) => OnDesktopThread(async () =>
+    public Task FileMenuPublishesOnlyOnExplicitActionAndAllowsCancellation(string action) =>
+        OnDesktopThread(() => RunEventGridMenuAsync(action));
+
+    private static async Task RunEventGridMenuAsync(string action)
     {
         var transports = new List<Transport>();
         using var main = new MainForm("", () =>
@@ -29,6 +49,7 @@ public sealed partial class PilotQueueTests
         main.Show();
         var command = FileMenu(main).DropDownItems.Cast<ToolStripItem>().Single(item => item.Text == "Publish Event Grid event");
         var log = Find<ListBox>(main, "lstLog");
+        Assert.DoesNotContain(log.Items.Cast<string>(), line => line.Contains(Key) || line.Contains("private"));
         var before = log.Items.Count;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
@@ -50,9 +71,14 @@ public sealed partial class PilotQueueTests
                     Assert.False(command.Enabled);
                     Assert.Null(editor.AcceptButton);
                     Assert.Contains("pilot.westus-1.eventgrid.azure.net/orders", Find<Label>(editor, "lblDestination").Text);
-                    Find<TextBox>(editor, "txtSource").Text = "/pilot/orders";
-                    Find<TextBox>(editor, "txtType").Text = "Order.Created";
+                    var source = Find<TextBox>(editor, "txtSource");
+                    var type = Find<TextBox>(editor, "txtType");
                     var data = Find<TextBox>(editor, "txtData");
+                    Assert.Empty(source.Text);
+                    Assert.Empty(type.Text);
+                    Assert.Empty(data.Text);
+                    source.Text = "/pilot/orders";
+                    type.Text = "Order.Created";
                     data.Text = "{private";
                     publish.PerformClick();
                     Assert.Equal(DialogResult.None, editor.DialogResult);
@@ -80,10 +106,15 @@ public sealed partial class PilotQueueTests
         SubmitParameters(main, command, prompt =>
         {
             var key = Find<TextBox>(prompt, "txtTopic access key");
+            var endpoint = Find<TextBox>(prompt, "txtNamespace HTTPS endpoint");
+            var topic = Find<TextBox>(prompt, "txtTopic name");
             Assert.True(key.UseSystemPasswordChar);
+            Assert.Empty(key.Text);
+            Assert.Empty(endpoint.Text);
+            Assert.Empty(topic.Text);
             key.Text = Key;
-            Find<TextBox>(prompt, "txtNamespace HTTPS endpoint").Text = Endpoint;
-            Find<TextBox>(prompt, "txtTopic name").Text = "orders";
+            endpoint.Text = Endpoint;
+            topic.Text = "orders";
             driver.Start();
         });
         driver.Stop();
@@ -109,5 +140,5 @@ public sealed partial class PilotQueueTests
             Assert.DoesNotContain("private", message);
         }
         await CloseAsync(main);
-    });
+    }
 }
